@@ -2,6 +2,7 @@ package canonical
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -37,6 +38,14 @@ const (
 	FieldCountryCode    Field = "countryCode"
 	FieldMarketingStage Field = "marketingStage"
 	FieldLifecycleStage Field = "lifecycleStage"
+
+	// Deal fields.
+	FieldOrganizationID    Field = "organizationId"
+	FieldDealStage         Field = "stage"
+	FieldDealOutcome       Field = "outcome"
+	FieldAmount            Field = "amount"
+	FieldExpectedCloseDate Field = "expectedCloseDate"
+	FieldClosedOn          Field = "closedOn"
 )
 
 // OrganizationPatch carries the Organization fields a system reported.
@@ -83,6 +92,31 @@ type DealPatch struct {
 	Outcome           *DealOutcome
 	ExpectedCloseDate *Date
 	ClosedOn          *Date
+}
+
+// Fields flattens the patch to field → value. Amount is "CUR minorUnits".
+// OrganizationRef is not a field: the core resolves it to an id.
+func (p DealPatch) Fields() map[Field]string {
+	out := map[Field]string{}
+	if p.Name != nil {
+		out[FieldName] = *p.Name
+	}
+	if p.Stage != nil {
+		out[FieldDealStage] = string(*p.Stage)
+	}
+	if p.Outcome != nil {
+		out[FieldDealOutcome] = string(*p.Outcome)
+	}
+	if p.Amount != nil {
+		out[FieldAmount] = fmt.Sprintf("%s %d", p.Amount.Currency, p.Amount.MinorUnits)
+	}
+	if p.ExpectedCloseDate != nil {
+		out[FieldExpectedCloseDate] = string(*p.ExpectedCloseDate)
+	}
+	if p.ClosedOn != nil {
+		out[FieldClosedOn] = string(*p.ClosedOn)
+	}
+	return out
 }
 
 // ChangeKind says what a SourceChange describes.

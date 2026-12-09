@@ -1,0 +1,386 @@
+package core_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"doit-pbc/canonical"
+	"doit-pbc/clock"
+	"doit-pbc/core"
+	"doit-pbc/store"
+)
+
+// The core is tested with canonical changes only: system ids are opaque
+// labels here, and no adapter is involved.
+const sf, hs canonical.SystemID = "sf", "hs"
+
+var t0 = time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+
+func testPolicy() core.Policy {
+	owned := core.Rule{Kind: core.OwnedBy, Owner: sf, PropagateTo: []canonical.SystemID{hs}}
+	return core.Policy{
+		Fields: map[canonical.Field]core.Rule{
+			canonical.FieldName:           owned,
+			canonical.FieldPrimaryDomain:  owned,
+			canonical.FieldIndustrySector: {Kind: core.OwnedBy, Owner: sf},
+			canonical.FieldEmployeeBand:   {Kind: core.FillIfEmpty, Owner: sf, Secondary: hs, PropagateTo: []canonical.SystemID{sf}},
+		},
+		MarketingSource:  hs,
+		MarketingCap:     canonical.StageSalesQualified,
+		LifecycleTargets: []canonical.SystemID{hs},
+	}
+}
+
+type env struct {
+	t   *testing.T
+	st  *store.Store
+	clk *clock.Fake
+	p   *core.Processor
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "pbc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	clk := clock.NewFake(t0)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return &env{t: t, st: st, clk: clk, p: core.NewProcessor(st, testPolicy(), clk, log)}
+}
+
+func (e *env) handle(c canonical.SourceChange) core.Outcome {
+	e.t.Helper()
+	out, err := e.p.Handle(context.Background(), c)
+	if err != nil {
+		e.t.Fatalf("Handle(%s): %v", c.SourceEventID, err)
+	}
+	return out
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func orgChange(src canonical.SystemID, evt, ext string, at time.Time, p canonical.OrganizationPatch) canonical.SourceChange {
+	return canonical.SourceChange{Source: src, SourceEventID: evt, Kind: canonical.KindOrganizationObserved,
+		Subject: canonical.ExternalRef{System: src, ObjectType: "org", ExternalID: ext}, OccurredAt: at,
+		Origin: canonical.OriginOther, Organization: &p}
+}
+
+func dealChange(evt, dealExt, acct string, at time.Time, outcome canonical.DealOutcome) canonical.SourceChange {
+	d := &canonical.DealPatch{Outcome: ptr(outcome), Name: ptr("Platform 2027")}
+	if acct != "" {
+		d.OrganizationRef = &canonical.ExternalRef{System: sf, ObjectType: "org", ExternalID: acct}
+	}
+	return canonical.SourceChange{Source: sf, SourceEventID: evt, Kind: canonical.KindDealObserved,
+		Subject: canonical.ExternalRef{System: sf, ObjectType: "deal", ExternalID: dealExt}, OccurredAt: at,
+		Origin: canonical.OriginOther, Deal: d}
+}
+
+// seedLinked creates "Acme" from sf (A1) and links the hs company (H1) by
+// domain. It returns the org id.
+func (e *env) seedLinked() string {
+	e.t.Helper()
+	a := e.handle(orgChange(sf, "sf-1", "A1", t0, canonical.OrganizationPatch{Name: ptr("Acme Inc"), PrimaryDomain: ptr("acme.com"), IndustrySector: ptr(canonical.SectorTechnology)}))
+	h := e.handle(orgChange(hs, "hs-1", "H1", t0.Add(time.Minute), canonical.OrganizationPatch{Name: ptr("Acme"), PrimaryDomain: ptr("acme.com"), MarketingStage: ptr(canonical.StageSalesQualified)}))
+	if a.CanonicalID == "" || a.CanonicalID != h.CanonicalID {
+		e.t.Fatalf("hs company should link to the sf org: %q vs %q", a.CanonicalID, h.CanonicalID)
+	}
+	return a.CanonicalID
+}
+
+func (e *env) events() []store.EventRow {
+	e.t.Helper()
+	rows, err := e.st.Events(context.Background(), 0, 100)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rows
+}
+
+func (e *env) lifecycleEvents() []canonical.CustomerLifecycleChangedData {
+	var out []canonical.CustomerLifecycleChangedData
+	for _, r := range e.events() {
+		if r.EventType == canonical.EventCustomerLifecycleChanged {
+			var d canonical.CustomerLifecycleChangedData
+			_ = json.Unmarshal(r.Data, &d)
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (e *env) writes() []store.OutboxWrite {
+	e.t.Helper()
+	ws, err := e.st.Writes(context.Background())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return ws
+}
+
+func (e *env) history(id string) string {
+	e.t.Helper()
+	h, err := e.st.History(context.Background(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, a := range h {
+		b.WriteString(string(a.Field) + " " + a.Decision + " " + a.Reason + "\n")
+	}
+	return b.String()
+}
+
+func (e *env) record(id string) store.Record {
+	e.t.Helper()
+	var r store.Record
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error { r, _, _ = tx.GetRecord(id); return nil })
+	return r
+}
+
+func (e *env) stage(id string) canonical.LifecycleStage {
+	e.t.Helper()
+	var ls store.LifecycleState
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error { ls, _, _ = tx.GetLifecycle(id); return nil })
+	return ls.Stage
+}
+
+func TestClosedWonMakesCustomer(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	if got := e.stage(org); got != canonical.StageSalesQualified {
+		t.Fatalf("after marketing signal stage = %s, want SALES_QUALIFIED", got)
+	}
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	if got := e.stage(org); got != canonical.StageActiveDeal {
+		t.Fatalf("after open deal stage = %s, want ACTIVE_DEAL", got)
+	}
+	won := e.handle(dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon))
+	if won.Status != core.Applied {
+		t.Fatalf("won status = %s", won.Status)
+	}
+	if got := e.stage(org); got != canonical.StageCustomer {
+		t.Fatalf("after won deal stage = %s, want CUSTOMER", got)
+	}
+	lc := e.lifecycleEvents()
+	last := lc[len(lc)-1]
+	if last.PreviousStage != canonical.StageActiveDeal || last.Stage != canonical.StageCustomer || last.Reason.Kind != "DEAL_WON" || last.Reason.DealID == nil {
+		t.Fatalf("last lifecycle event = %+v", last)
+	}
+	ws := e.writes()
+	lw := ws[len(ws)-1]
+	if lw.Target != hs || lw.Fields[canonical.FieldLifecycleStage] != "CUSTOMER" || lw.ExternalID != "H1" || lw.CanonicalID != org {
+		t.Fatalf("last write = %+v, want CUSTOMER to hs record H1", lw)
+	}
+}
+
+func TestDuplicateDeliveryIsNoOp(t *testing.T) {
+	e := newEnv(t)
+	e.seedLinked()
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	won := dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon)
+	e.handle(won)
+	nWrites, nEvents := len(e.writes()), len(e.events())
+	again := e.handle(won)
+	if again.Status != core.Duplicate {
+		t.Fatalf("second delivery status = %s, want DUPLICATE", again.Status)
+	}
+	if len(e.writes()) != nWrites || len(e.events()) != nEvents {
+		t.Fatal("a duplicate delivery must not queue writes or publish events")
+	}
+	if n := len(e.lifecycleEvents()); n != 3 { // SALES_QUALIFIED, ACTIVE_DEAL, CUSTOMER
+		t.Fatalf("lifecycle events = %d, want 3", n)
+	}
+}
+
+func TestSameMeaningDifferentMessageIsNoChange(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	n := len(e.writes())
+	again := e.handle(orgChange(sf, "sf-reread", "A1", t0.Add(5*time.Minute), canonical.OrganizationPatch{Name: ptr("Acme Inc")}))
+	if again.Status != core.SkippedNoChange || len(e.writes()) != n {
+		t.Fatalf("status = %s, writes %d→%d; want SKIPPED_NO_CHANGE and no writes", again.Status, n, len(e.writes()))
+	}
+	if !strings.Contains(e.history(org), "name SKIPPED_NO_CHANGE") {
+		t.Fatal("history should explain the no-op")
+	}
+}
+
+func TestNonOwnerEditRejectedAndReasserted(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	out := e.handle(orgChange(hs, "hs-2", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{Name: ptr("ACME!!")}))
+	if out.Status != core.RejectedNotOwner {
+		t.Fatalf("status = %s, want REJECTED_NOT_OWNER", out.Status)
+	}
+	if got := e.record(org).Fields[canonical.FieldName]; got != "Acme Inc" {
+		t.Fatalf("name = %q, want Acme Inc kept", got)
+	}
+	ws := e.writes()
+	w := ws[len(ws)-1]
+	if w.Target != hs || w.Fields[canonical.FieldName] != "Acme Inc" {
+		t.Fatalf("last write = %+v, want a reassert of the owner's name to hs", w)
+	}
+	h := e.history(org)
+	if !strings.Contains(h, "name REJECTED_NOT_OWNER name is owned by sf") || !strings.Contains(h, core.Reasserted) {
+		t.Fatalf("history does not explain the rejection:\n%s", h)
+	}
+}
+
+func TestNonOwnerIndustryNeverPropagates(t *testing.T) {
+	e := newEnv(t)
+	e.seedLinked()
+	n := len(e.writes())
+	out := e.handle(orgChange(hs, "hs-3", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{IndustrySector: ptr(canonical.SectorRetail)}))
+	if out.Status != core.RejectedNotOwner {
+		t.Fatalf("status = %s", out.Status)
+	}
+	for _, w := range e.writes()[n:] {
+		if w.Target == sf {
+			t.Fatalf("a HubSpot industry edit reached sf: %+v", w)
+		}
+	}
+}
+
+func TestFillIfEmpty(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	out := e.handle(orgChange(hs, "hs-4", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{EmployeeBand: ptr(canonical.Band51To200)}))
+	if out.Status != core.Applied || e.record(org).Fields[canonical.FieldEmployeeBand] != "B51_200" {
+		t.Fatalf("fill while empty: status %s", out.Status)
+	}
+	ws := e.writes()
+	if w := ws[len(ws)-1]; w.Target != sf || w.Fields[canonical.FieldEmployeeBand] != "B51_200" || w.ExternalID != "A1" {
+		t.Fatalf("filled value should be written to the owner sf, got %+v", w)
+	}
+	out = e.handle(orgChange(hs, "hs-5", "H1", t0.Add(6*time.Minute), canonical.OrganizationPatch{EmployeeBand: ptr(canonical.Band201To1000)}))
+	if out.Status != core.RejectedNotOwner {
+		t.Fatalf("second fill status = %s, want REJECTED_NOT_OWNER", out.Status)
+	}
+}
+
+func TestStaleChangeSkipped(t *testing.T) {
+	e := newEnv(t)
+	e.seedLinked()
+	e.handle(orgChange(hs, "hs-6", "H1", t0.Add(10*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageMarketingQualified)}))
+	out := e.handle(orgChange(hs, "hs-7", "H1", t0.Add(8*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageProspect)}))
+	if out.Status != core.SkippedStale {
+		t.Fatalf("older change status = %s, want SKIPPED_STALE", out.Status)
+	}
+}
+
+func TestMarketingCannotSetCustomer(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	out := e.handle(orgChange(hs, "hs-8", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageCustomer)}))
+	if out.Status != core.RejectedNotOwner || e.stage(org) != canonical.StageSalesQualified {
+		t.Fatalf("status %s, stage %s; marketing must not set CUSTOMER", out.Status, e.stage(org))
+	}
+}
+
+func TestUnknownEnumParks(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	c := orgChange(hs, "hs-9", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{})
+	c.Unmapped = []canonical.UnmappedValue{{Field: canonical.FieldMarketingStage, Raw: "1035873"}}
+	out := e.handle(c)
+	if out.Status != core.ParkedUnmapped || e.stage(org) != canonical.StageSalesQualified {
+		t.Fatalf("status %s, stage %s", out.Status, e.stage(org))
+	}
+	if !strings.Contains(e.history(org), "1035873") {
+		t.Fatal("history should show the raw unmapped value")
+	}
+}
+
+func TestAmbiguousDomainParks(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	out := e.handle(orgChange(sf, "sf-9", "A2", t0.Add(5*time.Minute), canonical.OrganizationPatch{Name: ptr("Acme Holdings"), PrimaryDomain: ptr("acme.com")}))
+	if out.Status != core.ParkedAmbiguous {
+		t.Fatalf("status = %s, want PARKED_AMBIGUOUS_MATCH", out.Status)
+	}
+	var conflicts int
+	for _, r := range e.events() {
+		if r.EventType == canonical.EventIdentityConflictDetected {
+			conflicts++
+		}
+		if r.EventType == canonical.EventOrganizationIdentified && r.Subject.ID != org {
+			t.Fatal("no second organization may be created for an ambiguous match")
+		}
+	}
+	if conflicts != 1 || !strings.Contains(e.history(org), core.ParkedAmbiguous) {
+		t.Fatalf("conflict events = %d; history:\n%s", conflicts, e.history(org))
+	}
+}
+
+func TestDealForUnknownOrganizationIsParked(t *testing.T) {
+	e := newEnv(t)
+	out := e.handle(dealChange("sf-x", "D9", "A-unknown", t0, canonical.OutcomeWon))
+	if out.Status != core.ParkedMissingParent {
+		t.Fatalf("status = %s, want PARKED_MISSING_PARENT", out.Status)
+	}
+	if len(e.events()) != 0 || len(e.writes()) != 0 {
+		t.Fatal("a parked deal must not create organizations, events or writes")
+	}
+}
+
+func TestEchoNeedsOriginAndHash(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	// The dispatcher records the hash of what it wrote; simulate a delivered
+	// lifecycle write of CUSTOMER.
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error {
+		return tx.PutFieldState(org, canonical.FieldLifecycleStage, store.FieldState{AppliedAt: t0, Source: "pbc", WrittenHash: core.ValueHash(canonical.FieldLifecycleStage, "CUSTOMER")})
+	})
+	echo := orgChange(hs, "hs-10", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageCustomer)})
+	echo.Origin = canonical.OriginPBC
+	if out := e.handle(echo); out.Status != core.SkippedEcho {
+		t.Fatalf("our own write coming back: status %s, want SKIPPED_ECHO", out.Status)
+	}
+	human := echo
+	human.SourceEventID, human.Origin = "hs-11", canonical.OriginOther
+	if out := e.handle(human); out.Status != core.RejectedNotOwner {
+		t.Fatalf("a human edit with the same value: status %s, want REJECTED_NOT_OWNER (processed, not swallowed)", out.Status)
+	}
+	other := echo
+	other.SourceEventID = "hs-12"
+	other.Organization = &canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageMarketingQualified)}
+	if out := e.handle(other); out.Status == core.SkippedEcho {
+		t.Fatal("origin PBC with a different value is not an echo")
+	}
+}
+
+func TestLifecycleNeverRegresses(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeWon))
+	n := len(e.lifecycleEvents())
+	e.handle(dealChange("sf-3", "D2", "A1", t0.Add(3*time.Minute), canonical.OutcomeLost))
+	if e.stage(org) != canonical.StageCustomer || len(e.lifecycleEvents()) != n {
+		t.Fatalf("stage %s after a lost deal; lifecycle must move forward only", e.stage(org))
+	}
+	// The won deal itself is reverted to lost (a corrected close): no deal
+	// now justifies CUSTOMER, and the stage must still not fall back.
+	e.handle(dealChange("sf-4", "D1", "", t0.Add(4*time.Minute), canonical.OutcomeLost))
+	if e.stage(org) != canonical.StageCustomer || len(e.lifecycleEvents()) != n {
+		t.Fatalf("stage %s after the won deal was reverted; lifecycle must move forward only", e.stage(org))
+	}
+}
+
+func TestProvisionalOwnershipBeforeOwnerHasRecord(t *testing.T) {
+	e := newEnv(t)
+	out := e.handle(orgChange(hs, "hs-1", "H1", t0, canonical.OrganizationPatch{Name: ptr("Initech"), PrimaryDomain: ptr("initech.com")}))
+	if out.Status != core.Applied || e.record(out.CanonicalID).Fields[canonical.FieldName] != "Initech" {
+		t.Fatalf("with no sf record yet, hs's name is accepted provisionally; status %s", out.Status)
+	}
+	if !strings.Contains(e.history(out.CanonicalID), "provisional") {
+		t.Fatal("history should say the value is provisional")
+	}
+}
