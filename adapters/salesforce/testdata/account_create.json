@@ -1,0 +1,24 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Account",
+    "recordIds": ["001Hs000034AcmeAAA"],
+    "changeType": "CREATE",
+    "changeOrigin": "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/",
+    "transactionKey": "0004c3e1-7a2b-41f8-a1a7-3b4c5d6e7f80",
+    "sequenceNumber": 1,
+    "commitTimestamp": 1796806800000,
+    "commitNumber": 10988163851223,
+    "commitUser": "005Hs00000SalesRepA",
+    "changedFields": [],
+    "nulledFields": [],
+    "diffFields": []
+  },
+  "Name": "Acme Inc",
+  "Website": "https://www.acme.com/en",
+  "Industry": "Technology",
+  "NumberOfEmployees": 120,
+  "BillingCountryCode": "GB",
+  "OwnerId": "005Hs00000SalesRepA",
+  "CreatedDate": 1796806800000,
+  "LastModifiedDate": 1796806800000
+}

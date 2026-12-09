@@ -1,0 +1,213 @@
+package salesforce_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"doit-pbc/adapters/salesforce"
+	"doit-pbc/canonical"
+)
+
+const acmeAccount = "001Hs000034AcmeAAA"
+const acmeOpp = "006Hs00000AcmeQ1AAC"
+
+func load(t *testing.T, name string) salesforce.ChangeEvent {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev salesforce.ChangeEvent
+	if err := json.Unmarshal(b, &ev); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func orgWithOpportunity() *salesforce.FakeOrg {
+	org := salesforce.NewFakeOrg()
+	org.Put("Opportunity", acmeOpp, map[string]any{
+		"AccountId": acmeAccount, "Name": "Acme - Platform 2027", "StageName": "Closed Won",
+		"IsClosed": true, "IsWon": true, "CloseDate": "2026-12-09", "Amount": 48000.0, "CurrencyIsoCode": "GBP",
+		"SystemModstamp": "2026-12-09T10:20:00.000+0000",
+	})
+	return org
+}
+
+func translateOne(t *testing.T, tr salesforce.Translator, name string) canonical.SourceChange {
+	t.Helper()
+	cs, err := tr.Translate(context.Background(), load(t, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 {
+		t.Fatalf("%s: got %d changes, want 1", name, len(cs))
+	}
+	if err := cs[0].Validate(); err != nil {
+		t.Fatalf("%s: invalid change: %v", name, err)
+	}
+	return cs[0]
+}
+
+func newTranslator(org *salesforce.FakeOrg) salesforce.Translator {
+	return salesforce.Translator{Reader: org, DefaultCurrency: "USD"}
+}
+
+func TestAccountCreateMapsToOrganization(t *testing.T) {
+	c := translateOne(t, newTranslator(salesforce.NewFakeOrg()), "account_create.json")
+	o := c.Organization
+	if c.Kind != canonical.KindOrganizationObserved || c.Subject.ExternalID != acmeAccount {
+		t.Fatalf("change = %+v", c)
+	}
+	if o.PrimaryDomain == nil || *o.PrimaryDomain != "acme.com" {
+		t.Errorf("domain = %v, want acme.com", o.PrimaryDomain)
+	}
+	if o.IndustrySector == nil || *o.IndustrySector != canonical.SectorTechnology {
+		t.Errorf("sector = %v, want TECHNOLOGY", o.IndustrySector)
+	}
+	if o.EmployeeBand == nil || *o.EmployeeBand != canonical.Band51To200 {
+		t.Errorf("band = %v, want B51_200", o.EmployeeBand)
+	}
+	if c.SourceEventID != "0004c3e1-7a2b-41f8-a1a7-3b4c5d6e7f80:1:"+acmeAccount {
+		t.Errorf("source event id = %q", c.SourceEventID)
+	}
+	if c.Origin != canonical.OriginOther {
+		t.Errorf("origin = %s, want OTHER", c.Origin)
+	}
+}
+
+func TestIndustryIsLossyAndKeepsRaw(t *testing.T) {
+	ev := load(t, "account_create.json")
+	ev.Fields["Industry"] = "Banking"
+	cs, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *cs[0].Organization.IndustrySector; got != canonical.SectorFinancialServices {
+		t.Fatalf("Banking → %s, want FINANCIAL_SERVICES", got)
+	}
+	if raw := cs[0].Extensions["salesforce"]["industry"]; raw != "Banking" {
+		t.Fatalf("raw industry kept = %v, want Banking", raw)
+	}
+}
+
+func TestFreeMailWebsiteHasNoDomain(t *testing.T) {
+	ev := load(t, "account_create.json")
+	ev.Fields["Website"] = "gmail.com"
+	cs, _ := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+	if cs[0].Organization.PrimaryDomain != nil {
+		t.Fatalf("free-mail website became domain %q", *cs[0].Organization.PrimaryDomain)
+	}
+}
+
+func TestStageCollapseIsLossy(t *testing.T) {
+	for _, label := range []string{"Qualification", "Needs Analysis"} {
+		ev := load(t, "opportunity_create.json")
+		ev.Fields["StageName"] = label
+		cs, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := *cs[0].Deal.Stage; got != canonical.DealQualification {
+			t.Errorf("%s → %s, want QUALIFICATION", label, got)
+		}
+		if cs[0].Extensions["salesforce"]["stageLabel"] != label {
+			t.Errorf("%s: original label not kept", label)
+		}
+	}
+}
+
+func TestUnknownStageWonStillWon(t *testing.T) {
+	c := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_unknown_stage.json")
+	if *c.Deal.Stage != canonical.DealUnclassified || *c.Deal.Outcome != canonical.OutcomeWon {
+		t.Fatalf("stage/outcome = %s/%s, want UNCLASSIFIED/WON", *c.Deal.Stage, *c.Deal.Outcome)
+	}
+	if c.Extensions["salesforce"]["stageLabel"] != "Signed - Awaiting PO" {
+		t.Fatal("unknown stage label not kept in extensions")
+	}
+}
+
+func TestCloseDateSplitsByOutcome(t *testing.T) {
+	open := translateOne(t, newTranslator(salesforce.NewFakeOrg()), "opportunity_create.json")
+	if open.Deal.ExpectedCloseDate == nil || *open.Deal.ExpectedCloseDate != "2027-01-01" || open.Deal.ClosedOn != nil {
+		t.Fatalf("open deal dates = %v / %v", open.Deal.ExpectedCloseDate, open.Deal.ClosedOn)
+	}
+	won := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_closed_won.json")
+	if won.Deal.ClosedOn == nil || *won.Deal.ClosedOn != "2026-12-09" || won.Deal.ExpectedCloseDate != nil {
+		t.Fatalf("won deal dates = %v / %v", won.Deal.ExpectedCloseDate, won.Deal.ClosedOn)
+	}
+	if won.Deal.Amount != nil {
+		t.Fatal("amount was not in changedFields, so it must not be sent")
+	}
+	if m := open.Deal.Amount; m == nil || m.Currency != "GBP" || m.MinorUnits != 4800000 {
+		t.Fatalf("amount = %+v, want GBP 4800000", m)
+	}
+}
+
+func TestOpportunityUpdateRereadsMissingAccount(t *testing.T) {
+	c := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_closed_won.json")
+	if c.Deal.OrganizationRef == nil || c.Deal.OrganizationRef.ExternalID != acmeAccount || c.Deal.OrganizationRef.ObjectType != "Account" {
+		t.Fatalf("organization ref = %+v, want the Account from a re-read", c.Deal.OrganizationRef)
+	}
+	if *c.Deal.Outcome != canonical.OutcomeWon {
+		t.Fatalf("outcome = %s, want WON", *c.Deal.Outcome)
+	}
+}
+
+func TestGapEventRefetches(t *testing.T) {
+	c := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_gap_update.json")
+	if c.Note != "REFETCHED_GAP" {
+		t.Fatalf("note = %q, want REFETCHED_GAP", c.Note)
+	}
+	if c.Deal.Outcome == nil || *c.Deal.Outcome != canonical.OutcomeWon || c.Deal.Name == nil || *c.Deal.Name != "Acme - Platform 2027" {
+		t.Fatalf("gap change should carry the re-read state, got %+v", c.Deal)
+	}
+	if got := c.OccurredAt.Format("15:04"); got != "10:20" {
+		t.Fatalf("occurredAt = %s, want the re-read SystemModstamp 10:20", got)
+	}
+	if _, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), load(t, "opportunity_gap_update.json")); err == nil {
+		t.Fatal("a GAP event whose record cannot be re-read must be an error, not an empty change")
+	}
+}
+
+func TestMultiRecordEventFansOut(t *testing.T) {
+	cs, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), load(t, "account_multi_update.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 2 || cs[0].SourceEventID == cs[1].SourceEventID || cs[1].Subject.ExternalID != "001Hs000034GlbxAAA" {
+		t.Fatalf("fan-out = %+v", cs)
+	}
+}
+
+func TestUpdateOnlySetsChangedFields(t *testing.T) {
+	cs, _ := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), load(t, "account_multi_update.json"))
+	o := cs[0].Organization
+	if o.Name == nil || *o.Name != "Renamed in bulk" {
+		t.Fatalf("name = %v", o.Name)
+	}
+	if o.PrimaryDomain != nil || o.IndustrySector != nil {
+		t.Fatal("fields absent from changedFields must stay unset (not cleared)")
+	}
+}
+
+func TestNulledFieldIsCleared(t *testing.T) {
+	ev := load(t, "account_multi_update.json")
+	ev.Header.NulledFields = []string{"Website"}
+	cs, _ := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+	if d := cs[0].Organization.PrimaryDomain; d == nil || *d != "" {
+		t.Fatalf("a nulled Website should clear the domain, got %v", d)
+	}
+}
+
+func TestOwnWriteIsMarkedPBC(t *testing.T) {
+	ev := load(t, "account_multi_update.json")
+	ev.Header.ChangeOrigin = "com/salesforce/api/rest/62.0;client=customer-lifecycle-pbc"
+	cs, _ := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+	if cs[0].Origin != canonical.OriginPBC {
+		t.Fatalf("origin = %s, want PBC", cs[0].Origin)
+	}
+}

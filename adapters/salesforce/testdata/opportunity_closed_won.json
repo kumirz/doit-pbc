@@ -1,0 +1,22 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Opportunity",
+    "recordIds": ["006Hs00000AcmeQ1AAC"],
+    "changeType": "UPDATE",
+    "changeOrigin": "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/",
+    "transactionKey": "0007a1b2-9c4d-43ba-83c9-5d6e7f809102",
+    "sequenceNumber": 1,
+    "commitTimestamp": 1796811300000,
+    "commitNumber": 10988163853117,
+    "commitUser": "005Hs00000SalesRepA",
+    "changedFields": ["StageName", "IsWon", "IsClosed", "Probability", "CloseDate", "LastModifiedDate"],
+    "nulledFields": [],
+    "diffFields": []
+  },
+  "StageName": "Closed Won",
+  "IsWon": true,
+  "IsClosed": true,
+  "Probability": 100.0,
+  "CloseDate": 20796,
+  "LastModifiedDate": 1796811300000
+}

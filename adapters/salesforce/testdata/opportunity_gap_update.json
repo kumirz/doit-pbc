@@ -1,0 +1,16 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Opportunity",
+    "recordIds": ["006Hs00000AcmeQ1AAC"],
+    "changeType": "GAP_UPDATE",
+    "changeOrigin": "",
+    "transactionKey": "0009c3d4-1e6f-45dc-a5eb-7f809102a3b4",
+    "sequenceNumber": 1,
+    "commitTimestamp": 1796811600000,
+    "commitNumber": 10988163854201,
+    "commitUser": "005Hs00000AutoProcA",
+    "changedFields": [],
+    "nulledFields": [],
+    "diffFields": []
+  }
+}

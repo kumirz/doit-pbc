@@ -1,0 +1,18 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Account",
+    "recordIds": ["001Hs000034AcmeAAA", "001Hs000034GlbxAAA"],
+    "changeType": "UPDATE",
+    "changeOrigin": "com/salesforce/api/soap/62.0;client=DataLoaderBulk/",
+    "transactionKey": "000ad4e5-2f70-46ed-b6fc-809102a3b4c5",
+    "sequenceNumber": 3,
+    "commitTimestamp": 1796811900000,
+    "commitNumber": 10988163855302,
+    "commitUser": "005Hs00000AdminUsrA",
+    "changedFields": ["Name", "LastModifiedDate"],
+    "nulledFields": [],
+    "diffFields": []
+  },
+  "Name": "Renamed in bulk",
+  "LastModifiedDate": 1796811900000
+}

@@ -1,0 +1,27 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Opportunity",
+    "recordIds": ["006Hs00000AcmeQ1AAC"],
+    "changeType": "CREATE",
+    "changeOrigin": "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/",
+    "transactionKey": "0005d4f2-8b3c-42a9-b2b8-4c5d6e7f8091",
+    "sequenceNumber": 1,
+    "commitTimestamp": 1796808600000,
+    "commitNumber": 10988163852001,
+    "commitUser": "005Hs00000SalesRepA",
+    "changedFields": [],
+    "nulledFields": [],
+    "diffFields": []
+  },
+  "AccountId": "001Hs000034AcmeAAA",
+  "Name": "Acme - Platform 2027",
+  "StageName": "Prospecting",
+  "Amount": 48000.0,
+  "CurrencyIsoCode": "GBP",
+  "CloseDate": 20819,
+  "IsClosed": false,
+  "IsWon": false,
+  "Probability": 10.0,
+  "CreatedDate": 1796808600000,
+  "LastModifiedDate": 1796808600000
+}
