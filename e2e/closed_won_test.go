@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"doit-pbc/canonical"
 	"doit-pbc/clock"
 	"doit-pbc/core"
+	"doit-pbc/fixtures"
 	"doit-pbc/store"
 )
 
@@ -57,7 +57,7 @@ func newHarness(t *testing.T, timeout time.Duration) *harness {
 
 func readJSON(t *testing.T, path string, v any) {
 	t.Helper()
-	b, err := os.ReadFile(path)
+	b, err := fixtures.Read(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +68,13 @@ func readJSON(t *testing.T, path string, v any) {
 
 func sfEvent(t *testing.T, name string) salesforce.ChangeEvent {
 	var ev salesforce.ChangeEvent
-	readJSON(t, filepath.Join("..", "adapters", "salesforce", "testdata", name), &ev)
+	readJSON(t, "salesforce/"+name, &ev)
 	return ev
 }
 
 func hsEvent(t *testing.T, name string) hubspot.WebhookEvent {
 	var ev hubspot.WebhookEvent
-	readJSON(t, filepath.Join("..", "adapters", "hubspot", "testdata", name), &ev)
+	readJSON(t, "hubspot/"+name, &ev)
 	return ev
 }
 

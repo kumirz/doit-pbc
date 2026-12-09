@@ -28,11 +28,11 @@ Moving data between Salesforce and HubSpot is the mechanism, not the capability,
 ## 2. Boundaries and ownership
 
 Ownership is decided **per field, not per record**. A whole-record "Salesforce wins" or "last write wins" is what produced today's "nobody knows who wins". Each canonical field has exactly one policy:
-- **OWNED_BY(system):** only the owner's changes apply. Others are rejected, overwritten on the next write, and audited as `REJECTED_NOT_OWNER`.
+- **OWNED_BY(system):** only the owner's changes apply. Others are rejected, overwritten on the next write, and audited as `REJECTED_NOT_OWNER`. Until the owner system holds a record for it (a company Marketing found first), another system's value is accepted **provisionally**, audited as such, and replaced by the owner's first value.
 - **FILL_IF_EMPTY(primary, secondary):** the secondary may set the value only while the primary has none.
 - **DERIVED:** the PBC computes the value from facts, and no vendor may set it.
 
-Under every policy, a change older than the last applied change to that field is `SKIPPED_STALE`.
+Under every policy, a change older than the last applied change to that field is `SKIPPED_STALE`, and a value equal to the current one is `SKIPPED_NO_CHANGE` whoever sends it: agreement is not a conflict.
 
 | Entity / fields | Source of truth | Policy | Why |
 |---|---|---|---|
@@ -218,11 +218,11 @@ A crash leaves either all three done or none. A message broker (Kafka, SQS) woul
 
 | Table | Holds |
 |---|---|
-| `inbox` **[slice]** | Every inbound change, UNIQUE on `(source, source_event_id)`: subject key, status, attempts, `next_attempt_at`, last error, canonical payload. Dead letters are rows with status `DEAD_LETTERED`, so there is one place to look and one replay path. |
-| `outbox` **[slice]** | Everything sent out, with a per-subject `sequence`: vendor writes (with a `target` and a delivery status) and published events |
+| `inbox` **[slice]** | Every inbound change, UNIQUE on `(source, source_event_id)`: subject key, status, attempts, `next_attempt_at`, last error, canonical payload. A change the core cannot decide ends here as `PARKED_*`. |
+| `outbox` **[slice]** | Everything sent out, with a per-subject `sequence`: vendor writes (with a `target`, attempts and a delivery status) and published events. A write that runs out of retries is `DEAD_LETTERED`; one a person must fix is `PARKED_<KIND>`. So a dead letter is an inbox row (the PBC could not decide) or an outbox row (a vendor would not take the write), each with its last error and one replay call. |
 | `identity_xref` **[slice]** | Canonical ID ↔ `(system, object_type, external_id)`, unique per external ID |
 | `identity_keys` **[slice]** | Normalized emails and domains, used for matching |
-| `field_state` **[slice]** | Per record and field: the last applied source timestamp, the owner, and a hash of the value *we* wrote (used for staleness and echo checks) |
+| `field_state` **[slice]** | Per record and field: the last applied source timestamp, the owner, and hashes of the last few values *we* wrote (used for staleness and echo checks; several, because writes can land before their echoes return) |
 | `lifecycle_state` **[slice]** | The derived stage and the facts behind it (for example the won deal) |
 | `canonical_record` | The read table behind the API: current canonical fields as JSON, with `extensions` in a separate column. It is written in the same transaction, and lifecycle is joined from `lifecycle_state` so the stage has one home. |
 | `audit_log` **[slice]** | One row per decision: applied, skipped (and why), rejected, parked, retried, dead-lettered |
@@ -240,15 +240,15 @@ A crash leaves either all three done or none. A message broker (Kafka, SQS) woul
 
 ## 6. Failure and operations
 
-Every change takes the same path: adapter → canonical `SourceChange` → inbox → core → outbox. Each step commits in one transaction. Appendix B has the processing flow (B.1), the closed-won swimlane (B.2) and each mechanism in detail (B.3).
+Every change takes the same path: adapter → canonical `SourceChange` → inbox → core → outbox → dispatcher. Deciding commits in one transaction; the dispatcher calls the vendor afterwards, so a vendor outage never blocks or rolls back a decision. Appendix B has the processing flow (B.1), the closed-won swimlane (B.2) and each mechanism in detail (B.3).
 
 - **Idempotency [slice].**
   - The inbox is UNIQUE on `(source, source_event_id)`, so a redelivered event is a no-op.
   - An effect check against `field_state` skips a different message with the same meaning.
-  - Every vendor write upserts on the canonical ID stored in the vendor, so a retry cannot create a duplicate.
+  - Every vendor write is keyed on the canonical ID stored in the vendor: a known record is updated by its ID and stamped with it, and a new one is upserted on it, so a retry cannot create a duplicate.
 - **Ordering.** Changes are processed serially per subject; there is no global order. Per-field source timestamps settle late arrivals, which is needed because HubSpot webhooks are unordered.
 - **Retries [slice].**
-  - `429`, `5xx`, timeouts and Salesforce's lock and limit errors retry with jittered backoff that honours `Retry-After`. After 8 attempts (about 1 hour) the change is dead-lettered.
+  - `429`, `5xx`, timeouts and Salesforce's lock and limit errors retry with jittered backoff that honours `Retry-After`. After 8 attempts (about 1 hour) the write is dead-lettered.
   - Every other error is parked under a named category routed to whoever fixes it, such as `PERMISSION` to the Salesforce admin or `PICKLIST` to the mapping owner.
 - **Rate limits.** There is one token bucket per vendor, at about 80% of its limit, and writes use the batch APIs. Salesforce's daily allowance is shared across the whole org, so the PBC is given its own budget within it.
 - **Partial failure.** There are no distributed transactions. Each flow is a series of idempotent steps whose state lives in its inbox row, so a crash resumes safely.
@@ -257,7 +257,7 @@ Every change takes the same path: adapter → canonical `SourceChange` → inbox
   - HubSpot webhooks cannot be replayed. Nightly modified-since reconciliation on both sides is the guarantee, and also checks for drift.
   - A Salesforce GAP or overflow event triggers a re-read; it is never applied as data.
 
-**How an operator finds out.** Every inbox row must reach a terminal state: `APPLIED`, `SKIPPED_*`, `REJECTED_*`, `PARKED_*` or `DEAD_LETTERED`. Alerts fire on:
+**How an operator finds out.** Every inbox row must reach a terminal state (`APPLIED`, `SKIPPED_*`, `REJECTED_*`, `PARKED_*`), and every outbox write one of `DELIVERED`, `PARKED_*` or `DEAD_LETTERED`. Alerts fire on:
 - a row not terminal after 1 hour, so a silent drop is impossible;
 - any dead letter or unmapped enum value;
 - an identity conflict open longer than a business day;
@@ -310,7 +310,7 @@ The thresholds are starting guesses: alerts run notify-only for two weeks, then 
 1. **A change source:** events, or polling if the system has none. Its output is a `SourceChange` with a stable `(source, source_event_id)`.
 2. **A safety net:** a modified-since query, tracked in `reconcile_watermark`.
 3. **A mapping table** in the Appendix A format, noting every lossy case. Unknown values are parked.
-4. **A writer:** it upserts on the canonical ID, classifies errors into the categories in Appendix B.3, has its own rate budget, and recognises its own echoes.
+4. **A writer:** it keys every write on the canonical ID, classifies errors into the categories in Appendix B.3, has its own rate budget, and recognises its own echoes.
 5. **Ownership rows,** agreed with the vocabulary owner. A system may own nothing.
 
 ```go
@@ -361,7 +361,7 @@ type Writer interface     { Apply(ctx context.Context, w OutboundWrite) (WriteRe
 
 | Canonical | →C | C→ | Lossy / ambiguous |
 |---|---|---|---|
-| `id` | cross-reference of `Account.Id` | upsert on `Canonical_Id__c` (External ID, unique) | 15-character IDs are normalized to 18 |
+| `id` | cross-reference of `Account.Id` | update by `Id`, stamping `Canonical_Id__c`; upsert on `Canonical_Id__c` (External ID, unique) for a new record | 15-character IDs are normalized to 18 |
 | *(merge)* | losers' deletes + `MasterRecordId` → identity merge | — | Never treated as a plain delete |
 | `name` | `Name` | `Name` | A display name, not always the legal name |
 | `primaryDomain` | registrable domain of `Website` | `Website`, only if empty | **Lossy:** `Website` is a free URL. Free-mail domains are rejected. |
@@ -401,7 +401,7 @@ type Writer interface     { Apply(ctx context.Context, w OutboundWrite) (WriteRe
 
 | Canonical | →C | C→ | Lossy / ambiguous |
 |---|---|---|---|
-| `id` | cross-reference of the record ID | batch upsert on `canonical_id` (unique property) | |
+| `id` | cross-reference of the record ID | batch update by record ID, stamping `canonical_id`; batch upsert on `canonical_id` (unique property) for a new company | |
 | `name` | `name` | `name` | HubSpot edits are rejected (Salesforce owns this field) |
 | `primaryDomain` | `domain` | `domain` | HubSpot de-duplicates companies by domain |
 | `industrySector` | `industry` (~150 values) → sector | **not written** | **Lossy:** a sector cannot be expanded back, so HubSpot's own value is left alone |
@@ -462,28 +462,33 @@ HubSpot stage values are pipeline-specific internal IDs, so this table is config
 
 ### B.1 Flow: one inbound change [slice]
 
+Deciding and writing are separate. The core commits its decision, the vendor writes it implies and the events it publishes in **one transaction**; the dispatcher calls the vendors afterwards. A vendor outage therefore never blocks or rolls back a decision, and an event is never published for a state change that did not commit.
+
 ```mermaid
 flowchart TD
     A["Vendor change<br/>CDC event / webhook / reconciliation"] --> B["Adapter: translate to canonical SourceChange"]
     B --> C{"(source, eventId)<br/>already in inbox?"}
     C -- yes --> C1["DUPLICATE: audit, ack, stop"]
     C -- no --> D["Inbox: RECEIVED"]
-    D --> E{"Echo of our own write?"}
-    E -- yes --> E1["SKIPPED_ECHO"]
-    E -- no --> F{"All enum values mapped?"}
+    D --> F{"All enum values mapped?"}
     F -- "unknown, affects decision" --> F1["PARKED_UNMAPPED_VALUE + alert"]
     F -- ok --> G{"Resolve identity"}
-    G -- "xref hit / exactly 1 candidate" --> H
-    G -- "0 candidates" --> G2["Create in target, if policy allows"] --> H
-    G -- "2+ candidates" --> G3["PARKED_AMBIGUOUS_MATCH<br/>IdentityConflictDetected"]
-    H{"Owner? Newer? Different?"} -- no --> H1["REJECTED_NOT_OWNER / SKIPPED_STALE / SKIPPED_NO_CHANGE"]
-    H -- yes --> I["Derive lifecycle, compute target writes"]
-    I --> J["Target adapter call, rate-limited"]
-    J -- 2xx --> K["One transaction: field_state + audit + outbox + inbox APPLIED"]
+    G -- "xref hit / exactly 1 candidate" --> E
+    G -- "0 candidates" --> G2["Create Organization<br/>OrganizationIdentified"] --> E
+    G -- "2+ candidates, or one already<br/>linked in the same system" --> G3["PARKED_AMBIGUOUS_MATCH<br/>IdentityConflictDetected"]
+    G -- "deal whose organization is unknown" --> G4["PARKED_MISSING_PARENT"]
+    E{"Echo of our own write?<br/>origin PBC and a value we wrote"} -- yes --> E1["SKIPPED_ECHO"]
+    E -- no --> H{"Newer? Different? Owner?"}
+    H -- no --> H1["SKIPPED_STALE / SKIPPED_NO_CHANGE /<br/>REJECTED_NOT_OWNER + reassert the owner's value"]
+    H -- yes --> I["Apply, derive lifecycle, compute target writes"]
+    H1 --> K
+    I --> K["One transaction: inbox status + field_state + canonical_record<br/>+ audit + outbox (vendor writes and events)"]
+    K --> J["Dispatcher, after commit:<br/>target adapter call, rate-limited"]
+    J -- 2xx --> J1["DELIVERED: record the xref<br/>and the written-value hash"]
     J -- "429 / 5xx / timeout / lock" --> L{"attempts < 8?"}
-    L -- yes --> L1["RETRY_SCHEDULED, backoff + jitter"] -.-> J
-    L -- no --> M["DEAD_LETTERED: alert, replayable"]
-    J -- "4xx validation" --> M
+    L -- yes --> L1["RETRY_SCHEDULED: backoff + jitter,<br/>never sooner than Retry-After"] -.-> J
+    L -- no --> M["Outbox row DEAD_LETTERED: alert, replayable"]
+    J -- "validation / permission / picklist" --> P["Outbox row PARKED_KIND:<br/>routed to whoever fixes it"]
 ```
 
 ### B.2 Swimlane: closed-won, Salesforce → HubSpot [slice]
@@ -499,6 +504,7 @@ sequenceDiagram
         participant IN as Inbox
         participant CORE as Core
         participant OUT as Outbox
+        participant DSP as Dispatcher
     end
     box HubSpot side
         participant HSA as HubSpot adapter
@@ -506,27 +512,29 @@ sequenceDiagram
     end
     participant CON as Consumers
 
-    SF->>SFA: OpportunityChangeEvent, IsWon true
-    SFA->>IN: canonical DealOutcomeChanged (WON), key transactionKey+sequenceNumber+recordId
+    SF->>SFA: OpportunityChangeEvent, IsWon true (no AccountId)
+    SFA->>SF: re-read the Opportunity for AccountId
+    SFA->>IN: canonical SourceChange (deal outcome WON), key transactionKey+sequenceNumber+recordId
     alt duplicate
         IN-->>SFA: DUPLICATE, audited, no-op
     else new
-        IN->>CORE: dispatch, serialized per Organization
+        IN->>CORE: process, serialized per Organization
         CORE->>CORE: resolve Organization, derive ACTIVE_DEAL to CUSTOMER
-        CORE->>HSA: setLifecycle(Organization, CUSTOMER)
-        HSA->>HS: batch upsert company (rate-limited)
-        alt 429 or 5xx
+        CORE->>OUT: one transaction: inbox APPLIED + field_state + audit<br/>+ write(HubSpot, lifecycleStage=CUSTOMER) + CustomerLifecycleChanged
+        OUT-->>CON: feed, at least once, ordered per subject
+        DSP->>OUT: take due writes
+        DSP->>HSA: apply write
+        HSA->>HS: batch update company by record ID, stamping canonical_id (rate-limited)
+        alt 429, 5xx or timeout
             HS-->>HSA: 429, Retry-After 10s
-            CORE->>IN: RETRY_SCHEDULED
+            DSP->>OUT: RETRY_SCHEDULED, next attempt in at least 10s
         else 200
-            CORE->>IN: APPLIED + field_state + audit (one transaction)
-            CORE->>OUT: CustomerLifecycleChanged (same transaction)
-            OUT-->>CON: feed, at least once, ordered per subject
+            DSP->>OUT: DELIVERED + xref + written-value hash
         end
     end
-    HS-->>HSA: webhook: our own write echoing back
+    HS-->>HSA: webhook: our own write echoing back (sourceId integration:appId)
     HSA->>IN: canonical change, origin PBC
-    CORE->>IN: SKIPPED_ECHO (value hash matches)
+    CORE->>IN: SKIPPED_ECHO (the value is one we wrote)
 ```
 
 ### B.3 Mechanisms
@@ -535,7 +543,7 @@ sequenceDiagram
 |---|---|---|
 | Learn about changes | CDC (Pub/Sub API) | Webhooks |
 | Safety net (nightly) | REST query by `SystemModstamp` | REST search by `hs_lastmodifieddate` |
-| Write | REST upsert on `Canonical_Id__c` | REST batch upsert on `canonical_id` |
+| Write | REST update by `Id` (stamping `Canonical_Id__c`); upsert on `Canonical_Id__c` for a new record | REST batch update by record ID (stamping `canonical_id`); batch upsert on `canonical_id` for a new company |
 
 **Change detection: events first, polling as the safety net.** Both adapters emit the same canonical `SourceChange`, so the choice never reaches the core.
 - **Salesforce uses CDC, not polling.** Polling cannot see deletes, merges, which fields changed or intermediate states. It has no idempotency key, and it spends the shared daily API allowance on empty polls. CDC needs no code in Sales' org.
@@ -544,7 +552,7 @@ sequenceDiagram
 **Idempotency [slice].**
 - **Message:** the inbox is UNIQUE on `(source, source_event_id)`. The key is CDC `transactionKey + sequenceNumber + recordId`, or the HubSpot `eventId`.
 - **Effect:** the desired state is compared with `field_state` before writing, so a different message with the same meaning is `SKIPPED_NO_CHANGE`.
-- **Writes:** every vendor write upserts on the canonical ID stored in the vendor, so a retry after a lost response cannot create a second record. The canonical ID goes into the vendors; no vendor ID ever goes into the model.
+- **Writes:** every vendor write is keyed on the canonical ID stored in the vendor. A record the PBC linked has never carried it, so a known record is updated by its own ID and stamped; a record the PBC creates is upserted on the canonical ID, so a retry after a lost response updates it instead of creating a second. The canonical ID goes into the vendors; no vendor ID ever goes into the model.
 
 **Ordering.** Changes are processed serially per subject; there is no global order. Late arrivals are settled by per-field source timestamps (`commitTimestamp`, `occurredAt`), which is required because HubSpot webhooks are unordered.
 
@@ -556,7 +564,7 @@ sequenceDiagram
 
 **Retries and errors [slice].**
 - **Retryable:** `429`, `5xx`, timeouts, `UNABLE_TO_LOCK_ROW`, and `REQUEST_LIMIT_EXCEEDED`. The last is an HTTP 403, a classic trap.
-- **Backoff:** exponential, with full jitter, honouring `Retry-After`. After 8 attempts (about 1 hour) the change is dead-lettered.
+- **Backoff:** exponential from 15 s to a 15-minute cap, with full jitter, never sooner than `Retry-After`. After 8 attempts (about 1 hour) the write is dead-lettered.
 - **Anything else is parked** under a named category that tells the operator who fixes it. The categories come from HubSpot's own Salesforce connector. Once fixed, an item is replayed with one call.
 
 | Category | Example | Fixed by |
@@ -577,7 +585,7 @@ sequenceDiagram
 
   The bucket lives in process memory, which is correct only with one instance (§8).
 - **Partial failure.** Each flow is a series of idempotent steps whose state lives in its inbox row, so a crash resumes safely. HubSpot `207` batch responses retry only the failed items.
-- **Echo suppression [slice].** Our own writes are recognised by origin (HubSpot `sourceId`, Salesforce `changeOrigin`) **and** by value hash, so a simultaneous human edit is not swallowed.
+- **Echo suppression [slice].** Our own writes are recognised by origin (HubSpot `sourceId`, Salesforce `changeOrigin`) **and** by value hash, so a simultaneous human edit is not swallowed. The hashes of the last 8 values written to each field count, because several writes can land before their echoes return, and the echo of a superseded write is still ours.
 - **Replay.** The inbox can be replayed by ID or time range, and Salesforce CDC by `replayId` within 72 hours. HubSpot webhooks cannot be replayed: they are a hint, and the nightly reconciliation is the guarantee.
 - **Field visibility.** A Salesforce field hidden from the integration user reads as empty, not as an error, so FILL_IF_EMPTY would let HubSpot fill it. The adapter checks every mapped field at startup and daily, and refuses to run if any is inaccessible.
 
@@ -590,5 +598,5 @@ The surface sits outside `/v1`, is vendor-shaped, and goes when the adapter goes
   - It verifies the v3 signature (at most 5 minutes old, our `portalId`).
   - It stores each event in the inbox keyed on `(hubspot, eventId)` and commits before answering `200`. No matching happens first.
   - It answers `401` for a bad signature, and `503` when the store is down so HubSpot retries.
-- **Outbound:** batch upsert on `idProperty=canonical_id`, batch read, search for reconciliation, and v4 associations for the deal mirror.
+- **Outbound:** batch update by record ID, batch upsert on `idProperty=canonical_id` for new companies, batch read, search for reconciliation, and v4 associations for the deal mirror.
 - **Setup:** a PBC-owned app with the contacts, companies and deals scopes, and a unique `canonical_id` property on each object. While the native connector still runs, every field the PBC writes is set to "Don't sync" there.

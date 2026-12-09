@@ -3,17 +3,16 @@ package hubspot_test
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"doit-pbc/adapters/hubspot"
 	"doit-pbc/canonical"
+	"doit-pbc/fixtures"
 )
 
 func load(t *testing.T, name string) hubspot.WebhookEvent {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name))
+	b, err := fixtures.Read("hubspot/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

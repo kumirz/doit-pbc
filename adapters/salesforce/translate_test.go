@@ -3,12 +3,11 @@ package salesforce_test
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"doit-pbc/adapters/salesforce"
 	"doit-pbc/canonical"
+	"doit-pbc/fixtures"
 )
 
 const acmeAccount = "001Hs000034AcmeAAA"
@@ -16,7 +15,7 @@ const acmeOpp = "006Hs00000AcmeQ1AAC"
 
 func load(t *testing.T, name string) salesforce.ChangeEvent {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name))
+	b, err := fixtures.Read("salesforce/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
