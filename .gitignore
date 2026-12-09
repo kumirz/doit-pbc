@@ -1,0 +1,5 @@
+.claude/
+.superpowers/
+*.db
+*.db-wal
+*.db-shm
