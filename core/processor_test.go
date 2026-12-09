@@ -423,3 +423,47 @@ func TestOwnerReplacesProvisionalValueEvenIfOlder(t *testing.T) {
 		t.Fatalf("name = %q, want the owner's Initech Corp over the provisional value", got)
 	}
 }
+
+// Changes the adapters cannot handle park with their reason, visible to
+// pbc parked and, for a known record, in its history.
+func TestUnhandledChangesParkWithReason(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	del := canonical.SourceChange{Source: sf, SourceEventID: "sf-del", Kind: canonical.KindUnsupported, Origin: canonical.OriginOther,
+		Subject: canonical.ExternalRef{System: sf, ObjectType: "org", ExternalID: "A1"}, OccurredAt: t0.Add(time.Hour), Note: "DELETE is not handled"}
+	if out := e.handle(del); out.Status != core.ParkedUnsupported || out.CanonicalID != org {
+		t.Fatalf("delete: %+v, want PARKED_UNSUPPORTED on %s", out, org)
+	}
+	bad := canonical.SourceChange{Source: hs, SourceEventID: "hs-bad", Kind: canonical.KindUntranslatable, Origin: canonical.OriginOther,
+		Subject: canonical.ExternalRef{System: hs, ObjectType: "org", ExternalID: "H9"}, OccurredAt: t0.Add(time.Hour), Note: "unsupported subscription"}
+	if out := e.handle(bad); out.Status != core.ParkedUntranslatable {
+		t.Fatalf("untranslatable: %+v", out)
+	}
+	if !strings.Contains(e.history(org), "PARKED_UNSUPPORTED DELETE is not handled") {
+		t.Fatalf("history should show the parked delete:\n%s", e.history(org))
+	}
+	items, err := e.st.Parked(context.Background())
+	if err != nil || len(items) != 2 || items[1].Reason != "unsupported subscription" {
+		t.Fatalf("parked = %+v, %v; want both, with reasons", items, err)
+	}
+}
+
+// Domain keys follow the canonical domain: a changed domain stops matching
+// its old value, and a rejected non-owner domain never becomes a key.
+func TestDomainKeysFollowCanonicalDomain(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	e.handle(orgChange(sf, "sf-2", "A1", t0.Add(2*time.Minute), canonical.OrganizationPatch{PrimaryDomain: ptr("acme.io")}))
+	if out := e.handle(orgChange(hs, "hs-2", "H1", t0.Add(3*time.Minute), canonical.OrganizationPatch{PrimaryDomain: ptr("other.com")})); out.Status != core.RejectedNotOwner {
+		t.Fatalf("hs domain edit: %s, want REJECTED_NOT_OWNER", out.Status)
+	}
+	for _, d := range []string{"acme.com", "other.com"} {
+		out := e.handle(orgChange(hs, "hs-new-"+d, "H-"+d, t0.Add(4*time.Minute), canonical.OrganizationPatch{Name: ptr("New Co"), PrimaryDomain: ptr(d)}))
+		if out.Status == core.ParkedAmbiguous || out.CanonicalID == org {
+			t.Fatalf("a new company on %s matched the old organization: %+v", d, out)
+		}
+	}
+	if id, ok, _ := e.st.Resolve(context.Background(), "acme.io"); !ok || id != org {
+		t.Fatalf("acme.io resolves to %q, want %s", id, org)
+	}
+}

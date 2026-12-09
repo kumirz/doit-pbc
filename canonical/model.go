@@ -63,3 +63,20 @@ type Deal struct {
 	ClosedOn          *Date          `json:"closedOn,omitempty"`
 	Extensions        Extensions     `json:"extensions,omitempty"`
 }
+
+// minorExponents lists the ISO 4217 currencies whose minor unit is not a
+// hundredth: zero-decimal and three-decimal currencies.
+var minorExponents = map[string]int{
+	"BIF": 0, "CLP": 0, "DJF": 0, "GNF": 0, "ISK": 0, "JPY": 0, "KMF": 0, "KRW": 0, "PYG": 0,
+	"RWF": 0, "UGX": 0, "UYI": 0, "VND": 0, "VUV": 0, "XAF": 0, "XOF": 0, "XPF": 0,
+	"BHD": 3, "IQD": 3, "JOD": 3, "KWD": 3, "LYD": 3, "OMR": 3, "TND": 3,
+}
+
+// MinorUnitExponent is how many decimal places a currency's minor unit has
+// (ISO 4217): 2 unless listed otherwise.
+func MinorUnitExponent(currency string) int {
+	if e, ok := minorExponents[currency]; ok {
+		return e
+	}
+	return 2
+}

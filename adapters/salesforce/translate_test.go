@@ -3,6 +3,7 @@ package salesforce_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"doit-pbc/adapters/salesforce"
@@ -232,5 +233,59 @@ func TestReopenedDealOutcomeUsesWholeRecord(t *testing.T) {
 		if o := cs[0].Deal.Outcome; o == nil || *o != c.want {
 			t.Errorf("%s with IsClosed unchanged: outcome %v, want %s", c.stage, o, c.want)
 		}
+	}
+}
+
+// A delete is not handled in this slice, but it must not vanish: it becomes
+// a change the core parks where an operator can see it.
+func TestDeleteIsReportedNotDropped(t *testing.T) {
+	ev := load(t, "account_create.json")
+	ev.Header.ChangeType = "DELETE"
+	cs, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 || cs[0].Kind != canonical.KindUnsupported || cs[0].Validate() != nil {
+		t.Fatalf("delete translated to %+v, want one valid UNSUPPORTED change", cs)
+	}
+	if cs[0].Subject.ExternalID != acmeAccount || !strings.Contains(cs[0].Note, "DELETE") {
+		t.Fatalf("change = %+v, want the Account and a note naming the DELETE", cs[0])
+	}
+}
+
+// Minor units follow the currency's ISO 4217 exponent, not a fixed 100.
+func TestAmountUsesCurrencyExponent(t *testing.T) {
+	for _, tc := range []struct {
+		amount float64
+		cur    string
+		want   int64
+	}{{1500000, "JPY", 1500000}, {12.345, "KWD", 12345}, {480.5, "USD", 48050}} {
+		ev := load(t, "opportunity_create.json")
+		ev.Fields["Amount"], ev.Fields["CurrencyIsoCode"] = tc.amount, tc.cur
+		cs, err := newTranslator(salesforce.NewFakeOrg()).Translate(context.Background(), ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := cs[0].Deal.Amount; a == nil || a.Currency != tc.cur || a.MinorUnits != tc.want {
+			t.Errorf("%v %s: amount = %+v, want %d minor units", tc.amount, tc.cur, a, tc.want)
+		}
+	}
+}
+
+// One event the adapter cannot translate must not stop the events after it,
+// and must leave a change behind for the core to park.
+func TestSourceParksUntranslatableEventAndContinues(t *testing.T) {
+	overflow := load(t, "account_create.json")
+	overflow.Header.ChangeType = "GAP_OVERFLOW"
+	src := salesforce.Source{Events: []salesforce.ChangeEvent{overflow, load(t, "account_create.json")}, Translator: newTranslator(salesforce.NewFakeOrg())}
+	var got []canonical.SourceChange
+	if err := src.Run(context.Background(), func(c canonical.SourceChange) error { got = append(got, c); return nil }); err != nil {
+		t.Fatalf("Run stopped: %v", err)
+	}
+	if len(got) != 2 || got[0].Kind != canonical.KindUntranslatable || got[0].Validate() != nil || got[1].Kind != canonical.KindOrganizationObserved {
+		t.Fatalf("got %+v, want an UNTRANSLATABLE change then the Account", got)
+	}
+	if !strings.Contains(got[0].Note, "GAP_OVERFLOW") {
+		t.Fatalf("note = %q, want the translator's reason", got[0].Note)
 	}
 }

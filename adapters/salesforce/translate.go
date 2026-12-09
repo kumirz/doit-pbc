@@ -56,7 +56,10 @@ func (t Translator) Translate(ctx context.Context, ev ChangeEvent) ([]canonical.
 	h := ev.Header
 	switch h.ChangeType {
 	case "DELETE", "UNDELETE", "GAP_DELETE", "GAP_UNDELETE":
-		return nil, nil // deletes and merges are designed (DESIGN §2) but not in this slice
+		// Deletes and merges are designed (DESIGN §2) but not in this slice.
+		// Report them so the core parks them visibly instead of losing them.
+		return Unhandled(ev, canonical.KindUnsupported,
+			fmt.Sprintf("Salesforce %s of %s is not handled in this slice; resolve it by hand", h.ChangeType, h.EntityName)), nil
 	case "GAP_OVERFLOW":
 		return nil, fmt.Errorf("salesforce: GAP_OVERFLOW on %s needs a targeted reconciliation (not in this slice)", h.EntityName)
 	}
@@ -69,6 +72,30 @@ func (t Translator) Translate(ctx context.Context, ev ChangeEvent) ([]canonical.
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// Unhandled turns an event into one change per record that the core will
+// park with note as its reason. An event with no record ids (an overflow)
+// becomes one change keyed on its object type.
+func Unhandled(ev ChangeEvent, kind canonical.ChangeKind, note string) []canonical.SourceChange {
+	h := ev.Header
+	ids := h.RecordIDs
+	if len(ids) == 0 {
+		ids = []string{"*"}
+	}
+	at := time.UnixMilli(h.CommitTimestamp).UTC()
+	if h.CommitTimestamp == 0 {
+		at = time.Unix(0, 0).UTC()
+	}
+	out := make([]canonical.SourceChange, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, canonical.SourceChange{
+			Source: System, SourceEventID: fmt.Sprintf("%s:%d:%s", h.TransactionKey, h.SequenceNumber, id),
+			Kind: kind, Subject: canonical.ExternalRef{System: System, ObjectType: h.EntityName, ExternalID: id},
+			OccurredAt: at, Origin: canonical.OriginOther, Note: note,
+		})
+	}
+	return out
 }
 
 func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id string) (canonical.SourceChange, error) {
@@ -246,7 +273,8 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 			if cur == "" {
 				cur = t.DefaultCurrency
 			}
-			d.Amount = &canonical.Money{Currency: cur, MinorUnits: int64(math.Round(amt * 100))}
+			scale := math.Pow10(canonical.MinorUnitExponent(cur))
+			d.Amount = &canonical.Money{Currency: cur, MinorUnits: int64(math.Round(amt * scale))}
 		}
 	}
 	if sent["CloseDate"] {

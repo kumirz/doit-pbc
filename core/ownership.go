@@ -154,6 +154,20 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 	} else {
 		rec.Fields[f] = v
 	}
+	if f == canonical.FieldPrimaryDomain {
+		// The domain key tracks the canonical domain, so an old domain
+		// stops matching this organization.
+		if cur != "" {
+			if err := r.tx.DeleteKey(id, "domain", cur); err != nil {
+				return "", err
+			}
+		}
+		if v != "" {
+			if err := r.tx.PutKey(id, "domain", v); err != nil {
+				return "", err
+			}
+		}
+	}
 	if err := r.tx.PutFieldState(id, f, store.FieldState{AppliedAt: r.c.OccurredAt, Source: src, WrittenHashes: fs.WrittenHashes}); err != nil {
 		return "", err
 	}

@@ -12,10 +12,9 @@ import (
 // two candidates, or a candidate that already has a different record in
 // the same system, park the change for a human (DESIGN §2).
 func (r *run) resolveOrganization(domain string) (id string, parked bool, err error) {
+	// A linked record adds no key here: its domain may yet be rejected.
+	// Keys follow the canonical domain as orgField applies it.
 	if id, ok, err := r.tx.LookupXref(r.c.Subject); err != nil || ok {
-		if ok && domain != "" {
-			err = r.tx.PutKey(id, "domain", domain)
-		}
 		return id, false, err
 	}
 	var candidates []string

@@ -10,15 +10,17 @@ import (
 // Decisions. Each one is written to the audit log with a human reason, and
 // the worst of a change's decisions becomes its inbox status.
 const (
-	Duplicate           = "DUPLICATE"
-	SkippedEcho         = "SKIPPED_ECHO"
-	ParkedUnmapped      = "PARKED_UNMAPPED_VALUE"
-	ParkedAmbiguous     = "PARKED_AMBIGUOUS_MATCH"
-	ParkedMissingParent = "PARKED_MISSING_PARENT"
-	RejectedNotOwner    = "REJECTED_NOT_OWNER"
-	SkippedStale        = "SKIPPED_STALE"
-	SkippedNoChange     = "SKIPPED_NO_CHANGE"
-	Applied             = "APPLIED"
+	Duplicate            = "DUPLICATE"
+	SkippedEcho          = "SKIPPED_ECHO"
+	ParkedUnmapped       = "PARKED_UNMAPPED_VALUE"
+	ParkedAmbiguous      = "PARKED_AMBIGUOUS_MATCH"
+	ParkedMissingParent  = "PARKED_MISSING_PARENT"
+	ParkedUnsupported    = "PARKED_UNSUPPORTED"
+	ParkedUntranslatable = "PARKED_UNTRANSLATABLE"
+	RejectedNotOwner     = "REJECTED_NOT_OWNER"
+	SkippedStale         = "SKIPPED_STALE"
+	SkippedNoChange      = "SKIPPED_NO_CHANGE"
+	Applied              = "APPLIED"
 
 	Created          = "CREATED"
 	Linked           = "LINKED"

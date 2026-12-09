@@ -118,3 +118,19 @@ func TestCreationRereadsCompany(t *testing.T) {
 		t.Fatalf("ids = %q %+v", c.SourceEventID, c.Subject)
 	}
 }
+
+func TestWebhookSourceParksUntranslatableAndContinues(t *testing.T) {
+	tr, _ := translator(t)
+	unknown := hubspot.WebhookEvent{EventID: 88, SubscriptionType: "company.deletion", ObjectID: 9001, OccurredAt: 1796812200000}
+	src := hubspot.WebhookSource{Events: []hubspot.WebhookEvent{unknown, load(t, "webhook_name_change.json")}, Translator: tr}
+	var got []canonical.SourceChange
+	if err := src.Run(context.Background(), func(c canonical.SourceChange) error { got = append(got, c); return nil }); err != nil {
+		t.Fatalf("Run stopped: %v", err)
+	}
+	if len(got) != 2 || got[0].Kind != canonical.KindUntranslatable || got[0].Validate() != nil || got[0].Subject.ExternalID != "9001" {
+		t.Fatalf("got %+v, want an UNTRANSLATABLE change for company 9001 first", got)
+	}
+	if got[1].Kind != canonical.KindOrganizationObserved {
+		t.Fatalf("the name change after it was not processed: %+v", got[1])
+	}
+}

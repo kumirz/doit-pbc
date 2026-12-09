@@ -125,6 +125,12 @@ type ChangeKind string
 const (
 	KindOrganizationObserved ChangeKind = "ORGANIZATION_OBSERVED"
 	KindDealObserved         ChangeKind = "DEAL_OBSERVED"
+	// KindUnsupported is a change the source reported but this version does
+	// not handle (a delete, say); Note says what it was.
+	KindUnsupported ChangeKind = "UNSUPPORTED"
+	// KindUntranslatable is a source event the adapter could not translate;
+	// Note carries the adapter's reason.
+	KindUntranslatable ChangeKind = "UNTRANSLATABLE"
 )
 
 // Origin says who made a change: the PBC itself (an echo of our own write)
@@ -179,6 +185,10 @@ func (c SourceChange) Validate() error {
 	case KindDealObserved:
 		if c.Deal == nil || c.Organization != nil {
 			return errors.New("source change: DEAL_OBSERVED needs exactly a Deal patch")
+		}
+	case KindUnsupported, KindUntranslatable:
+		if c.Note == "" || c.Organization != nil || c.Deal != nil {
+			return errors.New("source change: " + string(c.Kind) + " needs a Note and no patch")
 		}
 	default:
 		return errors.New("source change: unknown Kind " + string(c.Kind))

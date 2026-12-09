@@ -74,6 +74,12 @@ func (t *Tx) PutKey(canonicalID, keyType, value string) error {
 	return err
 }
 
+// DeleteKey removes a matching key from one canonical id.
+func (t *Tx) DeleteKey(canonicalID, keyType, value string) error {
+	_, err := t.tx.Exec(`DELETE FROM identity_keys WHERE key_type = ? AND key_value = ? AND canonical_id = ?`, keyType, value, canonicalID)
+	return err
+}
+
 // OpenConflict records an ambiguous match for a human to resolve.
 func (t *Tx) OpenConflict(keyType, keyValue string, subject canonical.ExternalRef, candidates []string, now time.Time) (string, error) {
 	id := "cfl_" + ulid.Make().String()

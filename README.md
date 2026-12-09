@@ -36,7 +36,7 @@ docker compose run --rm test              # every test
 
 **Stubbed.** Both vendors are in-process fakes. The CDC stream is replayed from recorded events in `fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
 
-**Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (the adapter errors rather than guessing); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
+**Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (each is parked as `PARKED_UNSUPPORTED` or `PARKED_UNTRANSLATABLE` for a person, and the stream carries on); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
 
 ## The three riskiest assumptions
 

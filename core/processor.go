@@ -92,6 +92,10 @@ func (r *run) handle() (Outcome, error) {
 	}
 	var out Outcome
 	switch {
+	case r.c.Kind == canonical.KindUnsupported:
+		out, err = r.parkUnhandled(ParkedUnsupported)
+	case r.c.Kind == canonical.KindUntranslatable:
+		out, err = r.parkUnhandled(ParkedUntranslatable)
 	case len(r.c.Unmapped) > 0:
 		out, err = r.parkUnmapped()
 	case r.c.Kind == canonical.KindOrganizationObserved:
@@ -123,6 +127,16 @@ func (r *run) parkUnmapped() (Outcome, error) {
 		}
 	}
 	return Outcome{ParkedUnmapped, id}, nil
+}
+
+// parkUnhandled holds a change the adapter reported but could not turn into
+// a decision, with the adapter's note as the reason a person reads.
+func (r *run) parkUnhandled(status string) (Outcome, error) {
+	id, _, err := r.tx.LookupXref(r.c.Subject)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{status, id}, r.audit(id, "", status, r.c.Note, nil)
 }
 
 func sortedFields(m map[canonical.Field]string) []canonical.Field {
