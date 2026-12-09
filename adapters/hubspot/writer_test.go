@@ -125,3 +125,33 @@ func TestOwnWritesQueueEchoWebhooks(t *testing.T) {
 		t.Fatal("Webhooks() should drain the queue")
 	}
 }
+
+// A company the PBC linked (rather than created) has no canonical_id yet,
+// so the write must go to its record id and stamp the id, never upsert on
+// canonical_id and create a second company.
+func TestWriterUpdatesLinkedCompanyByID(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	api.PutCompany("9001", map[string]string{"name": "Acme", "domain": "acme.com", "lifecyclestage": "salesqualifiedlead"})
+	wr := lifecycleWrite(canonical.StageCustomer)
+	wr.ExternalID = "9001"
+	r, err := w.Apply(context.Background(), wr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ExternalID != "9001" || r.Created || api.CompanyCount() != 1 {
+		t.Fatalf("result %+v, companies %d; want company 9001 updated in place", r, api.CompanyCount())
+	}
+	if c := api.Company("9001"); c["canonical_id"] != orgID || c["lifecyclestage"] != "customer" {
+		t.Fatalf("company = %v, want canonical_id stamped and lifecycle customer", c)
+	}
+}
+
+func TestWriterUpdateOfMissingCompanyIsNotFound(t *testing.T) {
+	w, _ := newWriter(t, time.Second)
+	wr := lifecycleWrite(canonical.StageCustomer)
+	wr.ExternalID = "424242"
+	_, err := w.Apply(context.Background(), wr)
+	if ve := vendorErr(t, err); ve.Kind != canonical.ErrNotFound {
+		t.Fatalf("vendor error = %+v, want NOT_FOUND", ve)
+	}
+}

@@ -33,6 +33,15 @@ func (w Writer) Apply(_ context.Context, ow canonical.OutboundWrite) (canonical.
 			fields["BillingCountryCode"] = v
 		}
 	}
+	// A known Account is updated by Id, stamping Canonical_Id__c (one the PBC
+	// linked has never carried it); an unknown one is upserted on it.
+	if ow.ExternalID != "" {
+		fields["Canonical_Id__c"] = ow.CanonicalID
+		if err := w.Org.UpdateByID("Account", ow.ExternalID, fields); err != nil {
+			return canonical.WriteResult{}, toVendorError(err)
+		}
+		return canonical.WriteResult{ExternalID: ow.ExternalID, ObjectType: "Account"}, nil
+	}
 	id, created, err := w.Org.UpsertByExternalID("Account", "Canonical_Id__c", ow.CanonicalID, fields)
 	if err != nil {
 		return canonical.WriteResult{}, toVendorError(err)

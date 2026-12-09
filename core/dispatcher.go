@@ -113,7 +113,7 @@ func (d *Dispatcher) delivered(ctx context.Context, w store.OutboxWrite, res can
 			if err != nil {
 				return err
 			}
-			fs.WrittenHash = ValueHash(f, v)
+			fs.AddWritten(ValueHash(f, v))
 			if err := tx.PutFieldState(w.CanonicalID, f, fs); err != nil {
 				return err
 			}

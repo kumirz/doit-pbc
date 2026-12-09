@@ -116,3 +116,20 @@ func (o *FakeOrg) UpsertByExternalID(object, extField, extValue string, fields m
 	o.records[object][id] = rec
 	return id, true, nil
 }
+
+// UpdateByID mimics PATCH /sobjects/{object}/{id}; an unknown id is a 404.
+func (o *FakeOrg) UpdateByID(object, id string, fields map[string]any) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := o.popFailure(); err != nil {
+		return err
+	}
+	rec, ok := o.records[object][id]
+	if !ok {
+		return &APIError{Status: 404, ErrorCode: "NOT_FOUND", Message: "Provided external ID field does not exist or is not accessible: " + id}
+	}
+	for k, v := range fields {
+		rec[k] = v
+	}
+	return nil
+}

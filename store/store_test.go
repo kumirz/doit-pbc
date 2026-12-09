@@ -145,7 +145,7 @@ func TestStateRoundTrips(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	err := s.Tx(ctx, func(tx *store.Tx) error {
-		if err := tx.PutFieldState("org_A", canonical.FieldName, store.FieldState{AppliedAt: t0, Source: "sys-a", WrittenHash: "h"}); err != nil {
+		if err := tx.PutFieldState("org_A", canonical.FieldName, store.FieldState{AppliedAt: t0, Source: "sys-a", WrittenHashes: []string{"h"}}); err != nil {
 			return err
 		}
 		if err := tx.PutLifecycle("org_A", store.LifecycleState{Stage: canonical.StageCustomer, Deals: map[canonical.DealID]canonical.DealOutcome{"deal_1": canonical.OutcomeWon}}); err != nil {
@@ -158,7 +158,7 @@ func TestStateRoundTrips(t *testing.T) {
 	}
 	_ = s.Tx(ctx, func(tx *store.Tx) error {
 		fs, ok, _ := tx.GetFieldState("org_A", canonical.FieldName)
-		if !ok || !fs.AppliedAt.Equal(t0) || fs.WrittenHash != "h" {
+		if !ok || !fs.AppliedAt.Equal(t0) || !fs.Wrote("h") {
 			t.Fatalf("field state = %+v %v", fs, ok)
 		}
 		ls, ok, _ := tx.GetLifecycle("org_A")

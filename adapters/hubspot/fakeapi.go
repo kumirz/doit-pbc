@@ -40,6 +40,7 @@ func NewFakeAPI() *FakeAPI {
 	f := &FakeAPI{companies: map[string]map[string]string{}, nextID: 1000000, eventSeq: 5000, Now: time.Now}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /crm/v3/objects/companies/batch/upsert", f.batchUpsert)
+	mux.HandleFunc("POST /crm/v3/objects/companies/batch/update", f.batchUpdate)
 	mux.HandleFunc("GET /crm/v3/objects/companies/{id}", f.getCompany)
 	f.srv = httptest.NewServer(mux)
 	return f
@@ -76,7 +77,8 @@ func (f *FakeAPI) Company(id string) map[string]string {
 // CompanyCount is the number of companies.
 func (f *FakeAPI) CompanyCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.companies) }
 
-// Upserts returns the properties of every upsert input received, in order.
+// Upserts returns the properties of every write input received (upsert or
+// update), in order.
 func (f *FakeAPI) Upserts() []map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -126,6 +128,67 @@ func writeError(w http.ResponseWriter, fl Failure) {
 			"correlationId": "b8f1c3e0-0000-4000-8000-000000000003"}
 	}
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// batchUpdate mimics POST /crm/v3/objects/companies/batch/update: update
+// existing companies by record id; an unknown id is a 404.
+func (f *FakeAPI) batchUpdate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Inputs []struct {
+			ID         string            `json:"id"`
+			Properties map[string]string `json:"properties"`
+		} `json:"inputs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, Failure{Status: 400})
+		return
+	}
+	fl, failing := f.nextFailure()
+	if failing && !fl.ApplyFirst && fl.Status != 0 {
+		time.Sleep(fl.Delay)
+		writeError(w, fl)
+		return
+	}
+	var results []map[string]any
+	for _, in := range req.Inputs {
+		f.mu.Lock()
+		_, ok := f.companies[in.ID]
+		f.mu.Unlock()
+		if !ok {
+			w.Header().Set("Content-Type", "application/json;charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Object not found. objectId are usually numeric.", "category": "OBJECT_NOT_FOUND"})
+			return
+		}
+		results = append(results, f.update(in.ID, in.Properties))
+	}
+	if failing {
+		time.Sleep(fl.Delay)
+		if fl.Status != 0 {
+			writeError(w, fl)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json;charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETE", "results": results})
+}
+
+func (f *FakeAPI) update(id string, in map[string]string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.upserts = append(f.upserts, in)
+	props := f.companies[id]
+	for k, v := range in {
+		if props[k] != v {
+			props[k] = v
+			f.queue(id, "company.propertyChange", k, v)
+		}
+	}
+	out := map[string]string{}
+	for k, v := range props {
+		out[k] = v
+	}
+	return map[string]any{"id": id, "properties": out, "archived": false}
 }
 
 type upsertInput struct {

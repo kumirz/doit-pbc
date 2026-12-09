@@ -337,7 +337,7 @@ func TestEchoNeedsOriginAndHash(t *testing.T) {
 	// The dispatcher records the hash of what it wrote; simulate a delivered
 	// lifecycle write of CUSTOMER.
 	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error {
-		return tx.PutFieldState(org, canonical.FieldLifecycleStage, store.FieldState{AppliedAt: t0, Source: "pbc", WrittenHash: core.ValueHash(canonical.FieldLifecycleStage, "CUSTOMER")})
+		return tx.PutFieldState(org, canonical.FieldLifecycleStage, store.FieldState{AppliedAt: t0, Source: "pbc", WrittenHashes: []string{core.ValueHash(canonical.FieldLifecycleStage, "CUSTOMER")}})
 	})
 	echo := orgChange(hs, "hs-10", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageCustomer)})
 	echo.Origin = canonical.OriginPBC

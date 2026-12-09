@@ -16,8 +16,9 @@ import (
 )
 
 // Writer applies canonical writes to HubSpot companies with the CRM v3
-// batch upsert, keyed on idProperty=canonical_id: a retry after a lost
-// response updates the same company instead of creating a second one.
+// batch APIs: update by record id when the company is known, otherwise
+// upsert keyed on idProperty=canonical_id, so a retry after a lost response
+// updates the same company instead of creating a second one.
 type Writer struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -46,8 +47,17 @@ func (w Writer) Apply(ctx context.Context, ow canonical.OutboundWrite) (canonica
 			// back to one of HubSpot's ~150 values (DESIGN A.2).
 		}
 	}
-	body, _ := json.Marshal(map[string]any{"inputs": []map[string]any{{"idProperty": "canonical_id", "id": ow.CanonicalID, "properties": props}}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.BaseURL+"/crm/v3/objects/companies/batch/upsert", bytes.NewReader(body))
+	// A known company is updated by record id, stamping canonical_id: one the
+	// PBC linked has never carried it, so an upsert on it would create a
+	// duplicate. An unknown one is upserted on canonical_id, which makes a
+	// retry after a lost response update the company the first try created.
+	path, input := "/crm/v3/objects/companies/batch/upsert", map[string]any{"idProperty": "canonical_id", "id": ow.CanonicalID, "properties": props}
+	if ow.ExternalID != "" {
+		props["canonical_id"] = ow.CanonicalID
+		path, input = "/crm/v3/objects/companies/batch/update", map[string]any{"id": ow.ExternalID, "properties": props}
+	}
+	body, _ := json.Marshal(map[string]any{"inputs": []map[string]any{input}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return canonical.WriteResult{}, err
 	}

@@ -181,11 +181,11 @@ func TestDeliveryRecordsXrefAndWrittenHash(t *testing.T) {
 			t.Errorf("xref for created hs company = %q %v, want %s", id, ok, org)
 		}
 		fs, _, _ := tx.GetFieldState(org, canonical.FieldLifecycleStage)
-		if fs.WrittenHash != core.ValueHash(canonical.FieldLifecycleStage, "CUSTOMER") {
-			t.Errorf("lifecycleStage written hash = %q", fs.WrittenHash)
+		if !fs.Wrote(core.ValueHash(canonical.FieldLifecycleStage, "CUSTOMER")) {
+			t.Errorf("lifecycleStage written hashes = %q", fs.WrittenHashes)
 		}
 		name, _, _ := tx.GetFieldState(org, canonical.FieldName)
-		if name.WrittenHash != core.ValueHash(canonical.FieldName, "Acme Inc") || name.Source != sf || !name.AppliedAt.Equal(t0) {
+		if !name.Wrote(core.ValueHash(canonical.FieldName, "Acme Inc")) || name.Source != sf || !name.AppliedAt.Equal(t0) {
 			t.Errorf("name state = %+v; the hash must be added without losing source and appliedAt", name)
 		}
 		return nil
@@ -199,5 +199,30 @@ func TestMissingWriterIsParked(t *testing.T) {
 	ws := e.writes()
 	if got := ws[len(ws)-1].Status; got != "PARKED_NO_WRITER" {
 		t.Fatalf("status = %s, want PARKED_NO_WRITER", got)
+	}
+}
+
+// Several writes can land before their echoes come back: the echo of an
+// earlier, superseded write is still the PBC's own write, not a person.
+func TestSupersededOwnWriteIsStillEcho(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ok := &stubWriter{sys: hs, steps: []stubStep{{res: canonical.WriteResult{ExternalID: "H1", ObjectType: "org"}}}}
+	d := core.NewDispatcher(e.st, []ports.Writer{ok}, testBackoff(), e.clk, log)
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	e.handle(dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon))
+	e.runOnce(d) // delivers SALES_QUALIFIED, ACTIVE_DEAL, CUSTOMER in order
+	n := len(e.writes())
+	late := orgChange(hs, "hs-echo-1", "H1", t0.Add(4*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageActiveDeal)})
+	late.Origin = canonical.OriginPBC
+	if out := e.handle(late); out.Status != core.SkippedEcho {
+		t.Fatalf("late echo of our ACTIVE_DEAL write: status %s, want SKIPPED_ECHO", out.Status)
+	}
+	if len(e.writes()) != n {
+		t.Fatal("a late echo must not queue a write")
+	}
+	if e.stage(org) != canonical.StageCustomer {
+		t.Fatalf("stage = %s", e.stage(org))
 	}
 }

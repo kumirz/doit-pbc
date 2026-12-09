@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"doit-pbc/canonical"
@@ -11,27 +12,53 @@ import (
 
 // FieldState is what the PBC knows about one field of one record: when the
 // last applied change happened at its source (for staleness), which system
-// supplied it, and a hash of the value the PBC last wrote (for echoes).
+// supplied it, and hashes of the values the PBC recently wrote (for
+// echoes). Several are kept, newest first, because writes can land faster
+// than their echoes return: the echo of a superseded write is still ours.
 type FieldState struct {
-	AppliedAt   time.Time
-	Source      canonical.SystemID
-	WrittenHash string
+	AppliedAt     time.Time
+	Source        canonical.SystemID
+	WrittenHashes []string
+}
+
+// maxWrittenHashes bounds how many recent writes count as echo candidates.
+const maxWrittenHashes = 8
+
+// Wrote reports whether the PBC recently wrote the value with this hash.
+func (fs FieldState) Wrote(hash string) bool {
+	for _, h := range fs.WrittenHashes {
+		if h == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// AddWritten records a value the PBC wrote, keeping the newest few.
+func (fs *FieldState) AddWritten(hash string) {
+	out := []string{hash}
+	for _, h := range fs.WrittenHashes {
+		if h != hash && len(out) < maxWrittenHashes {
+			out = append(out, h)
+		}
+	}
+	fs.WrittenHashes = out
 }
 
 // GetFieldState reads a field's state.
 func (t *Tx) GetFieldState(id string, f canonical.Field) (FieldState, bool, error) {
 	var at int64
 	var fs FieldState
-	var src string
+	var src, hashes string
 	err := t.tx.QueryRow(`SELECT applied_at, source, written_hash FROM field_state WHERE canonical_id = ? AND field = ?`,
-		id, string(f)).Scan(&at, &src, &fs.WrittenHash)
+		id, string(f)).Scan(&at, &src, &hashes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FieldState{}, false, nil
 	}
 	if err != nil {
 		return FieldState{}, false, err
 	}
-	fs.AppliedAt, fs.Source = fromMS(at), canonical.SystemID(src)
+	fs.AppliedAt, fs.Source, fs.WrittenHashes = fromMS(at), canonical.SystemID(src), strings.Fields(hashes)
 	return fs, true, nil
 }
 
@@ -39,7 +66,7 @@ func (t *Tx) GetFieldState(id string, f canonical.Field) (FieldState, bool, erro
 func (t *Tx) PutFieldState(id string, f canonical.Field, fs FieldState) error {
 	_, err := t.tx.Exec(`INSERT INTO field_state (canonical_id, field, applied_at, source, written_hash) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (canonical_id, field) DO UPDATE SET applied_at = excluded.applied_at, source = excluded.source, written_hash = excluded.written_hash`,
-		id, string(f), ms(fs.AppliedAt), string(fs.Source), fs.WrittenHash)
+		id, string(f), ms(fs.AppliedAt), string(fs.Source), strings.Join(fs.WrittenHashes, " "))
 	return err
 }
 

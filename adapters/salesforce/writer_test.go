@@ -69,3 +69,23 @@ func TestWriterClassifiesVendorErrors(t *testing.T) {
 		t.Fatalf("err = %v, want a RETRYABLE VendorError with status 403", err)
 	}
 }
+
+// An Account the PBC linked has no Canonical_Id__c yet: the write updates
+// it by Id and stamps the External ID, instead of creating a second Account.
+func TestWriterUpdatesLinkedAccountByID(t *testing.T) {
+	org := salesforce.NewFakeOrg()
+	org.Put("Account", acmeAccount, map[string]any{"Name": "Acme Inc"})
+	wr := write("org_01JF8Y2C3D4E5F6G7H8J9K0M1N")
+	wr.ExternalID = acmeAccount
+	r, err := salesforce.Writer{Org: org}.Apply(context.Background(), wr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ExternalID != acmeAccount || r.Created || org.Count("Account") != 1 {
+		t.Fatalf("result %+v, accounts %d; want %s updated in place", r, org.Count("Account"), acmeAccount)
+	}
+	rec, _ := org.Get(context.Background(), "Account", acmeAccount)
+	if rec["Canonical_Id__c"] != "org_01JF8Y2C3D4E5F6G7H8J9K0M1N" || rec["NumberOfEmployees"] != 51 {
+		t.Fatalf("account = %v", rec)
+	}
+}

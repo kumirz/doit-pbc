@@ -78,7 +78,7 @@ func (r *run) dropEchoes(id string, fields map[canonical.Field]string) (map[cano
 		if err != nil {
 			return nil, err
 		}
-		if ok && fs.WrittenHash != "" && fs.WrittenHash == ValueHash(k, v) {
+		if ok && fs.Wrote(ValueHash(k, v)) {
 			if err := r.audit(id, f, SkippedEcho, fmt.Sprintf("our own write of %s=%s coming back", k, v), nil); err != nil {
 				return nil, err
 			}
@@ -142,7 +142,7 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 	} else {
 		rec.Fields[f] = v
 	}
-	if err := r.tx.PutFieldState(id, f, store.FieldState{AppliedAt: r.c.OccurredAt, Source: src, WrittenHash: fs.WrittenHash}); err != nil {
+	if err := r.tx.PutFieldState(id, f, store.FieldState{AppliedAt: r.c.OccurredAt, Source: src, WrittenHashes: fs.WrittenHashes}); err != nil {
 		return "", err
 	}
 	if err := r.audit(id, f, Applied, reason, map[string]any{"from": cur, "to": v}); err != nil {
