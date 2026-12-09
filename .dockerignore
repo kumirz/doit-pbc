@@ -1,0 +1,8 @@
+.git
+.claude
+.superpowers
+*.db
+*.db-wal
+*.db-shm
+Dockerfile
+compose.yml

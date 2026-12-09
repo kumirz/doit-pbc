@@ -14,6 +14,14 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 
 `demo` writes `./pbc.db` (replaced on each run); `--db` picks another file.
 
+Or without Go installed, with Docker (a 21 MB static image; the database lives on a volume):
+
+```sh
+docker compose up                         # the demo
+docker compose run --rm pbc history acme.com   # likewise events, parked
+docker compose run --rm test              # every test
+```
+
 ## What is built (the brief's Part B)
 
 | # | Requirement | Where |

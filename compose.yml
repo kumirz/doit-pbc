@@ -1,0 +1,20 @@
+# docker compose up                      replay the closed-won demo
+# docker compose run --rm pbc parked     then inspect the same database:
+#                         pbc history acme.com | pbc events | pbc parked
+# docker compose run --rm test           run every test
+services:
+  pbc:
+    build: .
+    image: doit-pbc
+    volumes:
+      - pbc-data:/data
+
+  test:
+    build:
+      context: .
+      target: test
+    image: doit-pbc-test
+    profiles: [test]
+
+volumes:
+  pbc-data:
