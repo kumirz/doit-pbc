@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/customer-lifecycle-changed.schema.json",
+  "title": "CustomerLifecycleChanged data",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "previousStage",
+    "stage",
+    "reason"
+  ],
+  "properties": {
+    "previousStage": {
+      "$ref": "enums.schema.json#/$defs/LifecycleStage"
+    },
+    "stage": {
+      "$ref": "enums.schema.json#/$defs/LifecycleStage"
+    },
+    "reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "DEAL_WON",
+            "DEAL_OPENED",
+            "MARKETING_SIGNAL",
+            "MANUAL"
+          ]
+        },
+        "dealId": {
+          "$ref": "enums.schema.json#/$defs/DealId"
+        }
+      }
+    }
+  }
+}

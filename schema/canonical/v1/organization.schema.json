@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/organization.schema.json",
+  "title": "Organization",
+  "description": "A company or institution we market to, sell to or serve, identified by its primary web domain.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "lifecycleStage"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "enums.schema.json#/$defs/OrganizationId"
+    },
+    "name": {
+      "type": "string"
+    },
+    "primaryDomain": {
+      "type": "string",
+      "pattern": "^[a-z0-9.-]+\\.[a-z]{2,}$"
+    },
+    "industrySector": {
+      "$ref": "enums.schema.json#/$defs/IndustrySector"
+    },
+    "employeeBand": {
+      "$ref": "enums.schema.json#/$defs/EmployeeBand"
+    },
+    "countryCode": {
+      "type": "string",
+      "pattern": "^[A-Z]{2}$"
+    },
+    "lifecycleStage": {
+      "$ref": "enums.schema.json#/$defs/LifecycleStage"
+    },
+    "extensions": {
+      "$ref": "enums.schema.json#/$defs/Extensions"
+    }
+  }
+}

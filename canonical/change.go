@@ -1,0 +1,172 @@
+package canonical
+
+import (
+	"errors"
+	"time"
+)
+
+// SystemID names a connected system. The core treats it as an opaque label;
+// only wiring code knows which system is which.
+type SystemID string
+
+// EntityType is a canonical entity kind.
+type EntityType string
+
+const (
+	EntityOrganization EntityType = "ORGANIZATION"
+	EntityPerson       EntityType = "PERSON"
+	EntityDeal         EntityType = "DEAL"
+)
+
+// ExternalRef points at a record in a connected system. ObjectType and
+// ExternalID are opaque to the core; they are stored, never interpreted.
+type ExternalRef struct {
+	System     SystemID `json:"system"`
+	ObjectType string   `json:"objectType"`
+	ExternalID string   `json:"externalId"`
+}
+
+// Field names a canonical field that ownership rules apply to.
+type Field string
+
+const (
+	FieldName           Field = "name"
+	FieldPrimaryDomain  Field = "primaryDomain"
+	FieldIndustrySector Field = "industrySector"
+	FieldEmployeeBand   Field = "employeeBand"
+	FieldCountryCode    Field = "countryCode"
+	FieldMarketingStage Field = "marketingStage"
+	FieldLifecycleStage Field = "lifecycleStage"
+)
+
+// OrganizationPatch carries the Organization fields a system reported.
+// A nil pointer means "not sent"; a pointer to "" means "cleared".
+type OrganizationPatch struct {
+	Name           *string
+	PrimaryDomain  *string
+	CountryCode    *string
+	IndustrySector *IndustrySector
+	EmployeeBand   *EmployeeBand
+	MarketingStage *LifecycleStage
+}
+
+// Fields flattens the patch to field → value for the ownership engine.
+func (p OrganizationPatch) Fields() map[Field]string {
+	out := map[Field]string{}
+	if p.Name != nil {
+		out[FieldName] = *p.Name
+	}
+	if p.PrimaryDomain != nil {
+		out[FieldPrimaryDomain] = *p.PrimaryDomain
+	}
+	if p.CountryCode != nil {
+		out[FieldCountryCode] = *p.CountryCode
+	}
+	if p.IndustrySector != nil {
+		out[FieldIndustrySector] = string(*p.IndustrySector)
+	}
+	if p.EmployeeBand != nil {
+		out[FieldEmployeeBand] = string(*p.EmployeeBand)
+	}
+	if p.MarketingStage != nil {
+		out[FieldMarketingStage] = string(*p.MarketingStage)
+	}
+	return out
+}
+
+// DealPatch carries the Deal fields a system reported.
+type DealPatch struct {
+	OrganizationRef   *ExternalRef
+	Name              *string
+	Amount            *Money
+	Stage             *DealStage
+	Outcome           *DealOutcome
+	ExpectedCloseDate *Date
+	ClosedOn          *Date
+}
+
+// ChangeKind says what a SourceChange describes.
+type ChangeKind string
+
+const (
+	KindOrganizationObserved ChangeKind = "ORGANIZATION_OBSERVED"
+	KindDealObserved         ChangeKind = "DEAL_OBSERVED"
+)
+
+// Origin says who made a change: the PBC itself (an echo of our own write)
+// or anyone else.
+type Origin string
+
+const (
+	OriginOther Origin = "OTHER"
+	OriginPBC   Origin = "PBC"
+)
+
+// UnmappedValue is a vendor value the adapter could not map to the
+// canonical model. The raw value is kept so nothing is guessed.
+type UnmappedValue struct {
+	Field Field  `json:"field"`
+	Raw   string `json:"raw"`
+}
+
+// SourceChange is the canonical form of one inbound change from one
+// system. Adapters produce it; the core consumes nothing else.
+type SourceChange struct {
+	Source        SystemID           `json:"source"`
+	SourceEventID string             `json:"sourceEventId"`
+	Kind          ChangeKind         `json:"kind"`
+	Subject       ExternalRef        `json:"subject"`
+	OccurredAt    time.Time          `json:"occurredAt"`
+	Origin        Origin             `json:"origin"`
+	Note          string             `json:"note,omitempty"`
+	Organization  *OrganizationPatch `json:"organization,omitempty"`
+	Deal          *DealPatch         `json:"deal,omitempty"`
+	Unmapped      []UnmappedValue    `json:"unmapped,omitempty"`
+	Extensions    Extensions         `json:"extensions,omitempty"`
+}
+
+// Validate checks the change is complete enough to process.
+func (c SourceChange) Validate() error {
+	switch {
+	case c.Source == "":
+		return errors.New("source change: missing Source")
+	case c.SourceEventID == "":
+		return errors.New("source change: missing SourceEventID")
+	case c.Subject.ExternalID == "":
+		return errors.New("source change: missing Subject")
+	case c.OccurredAt.IsZero():
+		return errors.New("source change: missing OccurredAt")
+	}
+	switch c.Kind {
+	case KindOrganizationObserved:
+		if c.Organization == nil || c.Deal != nil {
+			return errors.New("source change: ORGANIZATION_OBSERVED needs exactly an Organization patch")
+		}
+	case KindDealObserved:
+		if c.Deal == nil || c.Organization != nil {
+			return errors.New("source change: DEAL_OBSERVED needs exactly a Deal patch")
+		}
+	default:
+		return errors.New("source change: unknown Kind " + string(c.Kind))
+	}
+	return nil
+}
+
+// OutboundWrite asks a target system's adapter to set canonical fields on
+// the record it holds for a canonical identity.
+type OutboundWrite struct {
+	OutboxID    int64            `json:"outboxId"`
+	Target      SystemID         `json:"target"`
+	Entity      EntityType       `json:"entity"`
+	CanonicalID string           `json:"canonicalId"`
+	ExternalID  string           `json:"externalId,omitempty"`
+	Fields      map[Field]string `json:"fields"`
+}
+
+// WriteResult reports which record a write landed on. ObjectType is the
+// target's own object label, stored opaquely in the cross-reference.
+type WriteResult struct {
+	ExternalID string
+	ObjectType string
+	Created    bool
+}

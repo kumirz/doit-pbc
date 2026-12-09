@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/enums.schema.json",
+  "title": "Canonical enumerations",
+  "$defs": {
+    "LifecycleStage": {
+      "description": "Ordered ladder SUBSCRIBER < \u2026 < ADVOCATE; FORMER_CUSTOMER is off the ladder.",
+      "enum": [
+        "SUBSCRIBER",
+        "PROSPECT",
+        "MARKETING_QUALIFIED",
+        "SALES_QUALIFIED",
+        "ACTIVE_DEAL",
+        "CUSTOMER",
+        "ADVOCATE",
+        "FORMER_CUSTOMER"
+      ]
+    },
+    "DealStage": {
+      "enum": [
+        "DISCOVERY",
+        "QUALIFICATION",
+        "SOLUTION",
+        "PROPOSAL",
+        "NEGOTIATION",
+        "CLOSED",
+        "UNCLASSIFIED"
+      ]
+    },
+    "DealOutcome": {
+      "enum": [
+        "OPEN",
+        "WON",
+        "LOST"
+      ]
+    },
+    "IndustrySector": {
+      "description": "NAICS-style sectors; deliberately neither vendor's industry list.",
+      "enum": [
+        "AGRICULTURE",
+        "MINING",
+        "UTILITIES",
+        "CONSTRUCTION",
+        "MANUFACTURING",
+        "WHOLESALE",
+        "RETAIL",
+        "TRANSPORTATION",
+        "TECHNOLOGY",
+        "MEDIA",
+        "FINANCIAL_SERVICES",
+        "REAL_ESTATE",
+        "PROFESSIONAL_SERVICES",
+        "EDUCATION",
+        "HEALTHCARE",
+        "HOSPITALITY",
+        "PUBLIC_SECTOR",
+        "OTHER"
+      ]
+    },
+    "EmployeeBand": {
+      "enum": [
+        "B1_10",
+        "B11_50",
+        "B51_200",
+        "B201_1000",
+        "B1001_5000",
+        "B5001_PLUS"
+      ]
+    },
+    "EntityType": {
+      "enum": [
+        "ORGANIZATION",
+        "PERSON",
+        "DEAL"
+      ]
+    },
+    "OrganizationId": {
+      "type": "string",
+      "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "PersonId": {
+      "type": "string",
+      "pattern": "^per_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "DealId": {
+      "type": "string",
+      "pattern": "^deal_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "Date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "Money": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "minorUnits"
+      ],
+      "properties": {
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "minorUnits": {
+          "type": "integer"
+        }
+      }
+    },
+    "Extensions": {
+      "description": "Vendor-specific values, namespaced by system. Outside the stability guarantee; never read by core logic.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/deal.schema.json",
+  "title": "Deal",
+  "description": "A specific commercial opportunity with one Organization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "organizationId",
+    "name",
+    "stage",
+    "outcome"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "enums.schema.json#/$defs/DealId"
+    },
+    "organizationId": {
+      "$ref": "enums.schema.json#/$defs/OrganizationId"
+    },
+    "name": {
+      "type": "string"
+    },
+    "amount": {
+      "$ref": "enums.schema.json#/$defs/Money"
+    },
+    "stage": {
+      "$ref": "enums.schema.json#/$defs/DealStage"
+    },
+    "outcome": {
+      "$ref": "enums.schema.json#/$defs/DealOutcome"
+    },
+    "expectedCloseDate": {
+      "$ref": "enums.schema.json#/$defs/Date"
+    },
+    "closedOn": {
+      "$ref": "enums.schema.json#/$defs/Date"
+    },
+    "extensions": {
+      "$ref": "enums.schema.json#/$defs/Extensions"
+    }
+  }
+}

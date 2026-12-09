@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/person.schema.json",
+  "title": "Person",
+  "description": "An individual we have contact details for, identified by email.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "email",
+    "lifecycleStage"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "enums.schema.json#/$defs/PersonId"
+    },
+    "email": {
+      "type": "string",
+      "format": "email"
+    },
+    "givenName": {
+      "type": "string"
+    },
+    "familyName": {
+      "type": "string"
+    },
+    "jobTitle": {
+      "type": "string"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "organizationId": {
+      "$ref": "enums.schema.json#/$defs/OrganizationId"
+    },
+    "lifecycleStage": {
+      "$ref": "enums.schema.json#/$defs/LifecycleStage"
+    },
+    "extensions": {
+      "$ref": "enums.schema.json#/$defs/Extensions"
+    }
+  }
+}
