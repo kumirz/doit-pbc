@@ -1,0 +1,127 @@
+package hubspot_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"doit-pbc/adapters/hubspot"
+	"doit-pbc/canonical"
+)
+
+const orgID = "org_01JF8Y2C3D4E5F6G7H8J9K0M1N"
+
+func newWriter(t *testing.T, timeout time.Duration) (hubspot.Writer, *hubspot.FakeAPI) {
+	t.Helper()
+	api := hubspot.NewFakeAPI()
+	t.Cleanup(api.Close)
+	return hubspot.Writer{BaseURL: api.URL(), HTTP: &http.Client{Timeout: timeout}}, api
+}
+
+func lifecycleWrite(stage canonical.LifecycleStage) canonical.OutboundWrite {
+	return canonical.OutboundWrite{Target: "hubspot", Entity: canonical.EntityOrganization, CanonicalID: orgID,
+		Fields: map[canonical.Field]string{canonical.FieldLifecycleStage: string(stage), canonical.FieldName: "Acme Inc", canonical.FieldPrimaryDomain: "acme.com"}}
+}
+
+func vendorErr(t *testing.T, err error) *canonical.VendorError {
+	t.Helper()
+	var ve *canonical.VendorError
+	if !errors.As(err, &ve) {
+		t.Fatalf("err = %v, want *canonical.VendorError", err)
+	}
+	return ve
+}
+
+func TestWriterUpsertCreatesThenUpdates(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	r1, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageActiveDeal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r1.Created || r2.Created || r1.ExternalID != r2.ExternalID || r1.ObjectType != "company" {
+		t.Fatalf("results = %+v / %+v", r1, r2)
+	}
+	if api.CompanyCount() != 1 {
+		t.Fatalf("companies = %d, want 1", api.CompanyCount())
+	}
+	c := api.Company(r1.ExternalID)
+	if c["lifecyclestage"] != "customer" || c["canonical_id"] != orgID || c["domain"] != "acme.com" {
+		t.Fatalf("company = %v", c)
+	}
+}
+
+func TestWriter429IsRetryableWithRetryAfter(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	api.FailNext(hubspot.Failure{Status: 429, RetryAfter: "10"})
+	_, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	ve := vendorErr(t, err)
+	if ve.Kind != canonical.ErrRetryable || ve.RetryAfter != 10*time.Second || ve.Status != 429 {
+		t.Fatalf("vendor error = %+v", ve)
+	}
+	if api.CompanyCount() != 0 {
+		t.Fatal("a rejected request must not create anything")
+	}
+}
+
+func TestWriter503IsRetryable(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	api.FailNext(hubspot.Failure{Status: 503})
+	_, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	if ve := vendorErr(t, err); ve.Kind != canonical.ErrRetryable || ve.Status != 503 {
+		t.Fatalf("vendor error = %+v", ve)
+	}
+}
+
+func TestWriterTimeoutIsRetryable(t *testing.T) {
+	w, api := newWriter(t, 50*time.Millisecond)
+	api.FailNext(hubspot.Failure{Delay: 200 * time.Millisecond})
+	_, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	if ve := vendorErr(t, err); ve.Kind != canonical.ErrRetryable {
+		t.Fatalf("vendor error = %+v", ve)
+	}
+}
+
+func TestWriter400IsValidation(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	api.FailNext(hubspot.Failure{Status: 400})
+	_, err := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	if ve := vendorErr(t, err); ve.Kind != canonical.ErrValidation {
+		t.Fatalf("vendor error = %+v", ve)
+	}
+}
+
+func TestWriterNeverWritesIndustry(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	wr := lifecycleWrite(canonical.StageCustomer)
+	wr.Fields[canonical.FieldIndustrySector] = string(canonical.SectorTechnology)
+	r, err := w.Apply(context.Background(), wr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := api.Company(r.ExternalID)["industry"]; ok {
+		t.Fatal("a sector cannot be expanded back to a HubSpot industry; it must never be written")
+	}
+}
+
+func TestOwnWritesQueueEchoWebhooks(t *testing.T) {
+	w, api := newWriter(t, time.Second)
+	r, _ := w.Apply(context.Background(), lifecycleWrite(canonical.StageCustomer))
+	var sawLifecycle bool
+	for _, ev := range api.Webhooks() {
+		if ev.PropertyName == "lifecyclestage" && ev.PropertyValue == "customer" && ev.SourceID == "integration:4242" && ev.ObjectID != 0 {
+			sawLifecycle = true
+		}
+	}
+	if !sawLifecycle {
+		t.Fatalf("expected an echo webhook for company %s", r.ExternalID)
+	}
+	if len(api.Webhooks()) != 0 {
+		t.Fatal("Webhooks() should drain the queue")
+	}
+}

@@ -1,0 +1,3 @@
+{"eventId": 1004, "subscriptionId": 2716224, "portalId": 62515, "appId": 4242, "occurredAt": 1796812260000,
+ "subscriptionType": "company.propertyChange", "attemptNumber": 0, "objectId": 9001,
+ "propertyName": "industry", "propertyValue": "COMPUTER_SOFTWARE", "changeSource": "CRM_UI", "sourceId": "userId:7812345"}

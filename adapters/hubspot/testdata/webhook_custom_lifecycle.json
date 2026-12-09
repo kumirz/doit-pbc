@@ -1,0 +1,3 @@
+{"eventId": 1005, "subscriptionId": 2716224, "portalId": 62515, "appId": 4242, "occurredAt": 1796812320000,
+ "subscriptionType": "company.propertyChange", "attemptNumber": 0, "objectId": 9001,
+ "propertyName": "lifecyclestage", "propertyValue": "1035873", "changeSource": "WORKFLOWS", "sourceId": "workflowId:88213"}

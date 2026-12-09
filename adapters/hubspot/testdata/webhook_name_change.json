@@ -1,0 +1,3 @@
+{"eventId": 1003, "subscriptionId": 2716224, "portalId": 62515, "appId": 4242, "occurredAt": 1796812200000,
+ "subscriptionType": "company.propertyChange", "attemptNumber": 0, "objectId": 9001,
+ "propertyName": "name", "propertyValue": "ACME!!", "changeSource": "CRM_UI", "sourceId": "userId:7812345"}
