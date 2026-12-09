@@ -1,0 +1,134 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"doit-pbc/canonical"
+)
+
+// FieldState is what the PBC knows about one field of one record: when the
+// last applied change happened at its source (for staleness), which system
+// supplied it, and a hash of the value the PBC last wrote (for echoes).
+type FieldState struct {
+	AppliedAt   time.Time
+	Source      canonical.SystemID
+	WrittenHash string
+}
+
+// GetFieldState reads a field's state.
+func (t *Tx) GetFieldState(id string, f canonical.Field) (FieldState, bool, error) {
+	var at int64
+	var fs FieldState
+	var src string
+	err := t.tx.QueryRow(`SELECT applied_at, source, written_hash FROM field_state WHERE canonical_id = ? AND field = ?`,
+		id, string(f)).Scan(&at, &src, &fs.WrittenHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FieldState{}, false, nil
+	}
+	if err != nil {
+		return FieldState{}, false, err
+	}
+	fs.AppliedAt, fs.Source = fromMS(at), canonical.SystemID(src)
+	return fs, true, nil
+}
+
+// PutFieldState writes a field's state.
+func (t *Tx) PutFieldState(id string, f canonical.Field, fs FieldState) error {
+	_, err := t.tx.Exec(`INSERT INTO field_state (canonical_id, field, applied_at, source, written_hash) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (canonical_id, field) DO UPDATE SET applied_at = excluded.applied_at, source = excluded.source, written_hash = excluded.written_hash`,
+		id, string(f), ms(fs.AppliedAt), string(fs.Source), fs.WrittenHash)
+	return err
+}
+
+// LifecycleState is the derived lifecycle stage and the facts behind it.
+type LifecycleState struct {
+	Stage          canonical.LifecycleStage
+	MarketingStage canonical.LifecycleStage
+	Deals          map[canonical.DealID]canonical.DealOutcome
+}
+
+// GetLifecycle reads an Organization's lifecycle state.
+func (t *Tx) GetLifecycle(id string) (LifecycleState, bool, error) {
+	var ls LifecycleState
+	var stage, mkt, deals string
+	err := t.tx.QueryRow(`SELECT stage, marketing_stage, deals FROM lifecycle_state WHERE canonical_id = ?`, id).Scan(&stage, &mkt, &deals)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LifecycleState{Deals: map[canonical.DealID]canonical.DealOutcome{}}, false, nil
+	}
+	if err != nil {
+		return ls, false, err
+	}
+	ls.Stage, ls.MarketingStage = canonical.LifecycleStage(stage), canonical.LifecycleStage(mkt)
+	ls.Deals = map[canonical.DealID]canonical.DealOutcome{}
+	if err := json.Unmarshal([]byte(deals), &ls.Deals); err != nil {
+		return ls, false, err
+	}
+	return ls, true, nil
+}
+
+// PutLifecycle writes an Organization's lifecycle state.
+func (t *Tx) PutLifecycle(id string, ls LifecycleState) error {
+	deals, err := json.Marshal(ls.Deals)
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(`INSERT INTO lifecycle_state (canonical_id, stage, marketing_stage, deals) VALUES (?, ?, ?, ?)
+		ON CONFLICT (canonical_id) DO UPDATE SET stage = excluded.stage, marketing_stage = excluded.marketing_stage, deals = excluded.deals`,
+		id, string(ls.Stage), string(ls.MarketingStage), string(deals))
+	return err
+}
+
+// Record is a row of the canonical read table: the current canonical
+// fields of one identity, never vendor ids.
+type Record struct {
+	Entity     canonical.EntityType
+	Fields     map[canonical.Field]string
+	Extensions canonical.Extensions
+	UpdatedAt  time.Time
+}
+
+// GetRecord reads a canonical record.
+func (t *Tx) GetRecord(id string) (Record, bool, error) {
+	var r Record
+	var entity, fields, ext string
+	var at int64
+	err := t.tx.QueryRow(`SELECT entity_type, fields, extensions, updated_at FROM canonical_record WHERE canonical_id = ?`, id).
+		Scan(&entity, &fields, &ext, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{Fields: map[canonical.Field]string{}, Extensions: canonical.Extensions{}}, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	r.Entity, r.UpdatedAt = canonical.EntityType(entity), fromMS(at)
+	r.Fields, r.Extensions = map[canonical.Field]string{}, canonical.Extensions{}
+	if err := json.Unmarshal([]byte(fields), &r.Fields); err != nil {
+		return r, false, err
+	}
+	if err := json.Unmarshal([]byte(ext), &r.Extensions); err != nil {
+		return r, false, err
+	}
+	return r, true, nil
+}
+
+// PutRecord writes a canonical record.
+func (t *Tx) PutRecord(id string, r Record) error {
+	fields, err := json.Marshal(r.Fields)
+	if err != nil {
+		return err
+	}
+	if r.Extensions == nil {
+		r.Extensions = canonical.Extensions{}
+	}
+	ext, err := json.Marshal(r.Extensions)
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(`INSERT INTO canonical_record (canonical_id, entity_type, fields, extensions, updated_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (canonical_id) DO UPDATE SET fields = excluded.fields, extensions = excluded.extensions, updated_at = excluded.updated_at`,
+		id, string(r.Entity), string(fields), string(ext), ms(r.UpdatedAt))
+	return err
+}

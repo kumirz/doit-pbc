@@ -1,0 +1,174 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"doit-pbc/canonical"
+	"doit-pbc/store"
+)
+
+var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+func open(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(filepath.Join(t.TempDir(), "pbc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func change(id string) canonical.SourceChange {
+	return canonical.SourceChange{
+		Source: "sys-a", SourceEventID: id, Kind: canonical.KindOrganizationObserved,
+		Subject:    canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"},
+		OccurredAt: t0, Organization: &canonical.OrganizationPatch{},
+	}
+}
+
+func TestInboxDeduplicates(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	var dups []bool
+	for i := 0; i < 2; i++ {
+		err := s.Tx(ctx, func(tx *store.Tx) error {
+			_, dup, err := tx.InsertInbox(change("evt-1"), t0)
+			dups = append(dups, dup)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dups[0] || !dups[1] {
+		t.Fatalf("duplicate flags = %v, want [false true]", dups)
+	}
+	if n, _ := s.InboxCount(ctx); n != 1 {
+		t.Fatalf("inbox rows = %d, want 1", n)
+	}
+}
+
+func TestTxRollsBack(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ref := canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"}
+	boom := errors.New("boom")
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		if err := tx.PutXref("org_X", canonical.EntityOrganization, ref); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Tx error = %v, want boom", err)
+	}
+	_ = s.Tx(ctx, func(tx *store.Tx) error {
+		if _, ok, _ := tx.LookupXref(ref); ok {
+			t.Fatal("xref survived a rolled-back transaction")
+		}
+		return nil
+	})
+}
+
+func TestEventSequencePerSubject(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	a := canonical.Subject{Type: canonical.EntityOrganization, ID: "org_A"}
+	b := canonical.Subject{Type: canonical.EntityOrganization, ID: "org_B"}
+	var seqs []int64
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		for _, sub := range []canonical.Subject{a, a, b} {
+			env, err := tx.EnqueueEvent(canonical.EventOrganizationIdentified, sub, canonical.OrganizationIdentifiedData{How: "CREATED"}, t0)
+			if err != nil {
+				return err
+			}
+			seqs = append(seqs, env.Sequence)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seqs[0] != 1 || seqs[1] != 2 || seqs[2] != 1 {
+		t.Fatalf("sequences = %v, want [1 2 1]", seqs)
+	}
+	rows, err := s.Events(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0].Cursor >= rows[1].Cursor || rows[2].Subject.ID != "org_B" {
+		t.Fatalf("events = %+v, want 3 in cursor order", rows)
+	}
+}
+
+func TestDueWritesRespectsNextAttempt(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	var id int64
+	_ = s.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		id, err = tx.EnqueueWrite(canonical.OutboundWrite{Target: "sys-b", Entity: canonical.EntityOrganization, CanonicalID: "org_A",
+			Fields: map[canonical.Field]string{canonical.FieldLifecycleStage: "CUSTOMER"}}, t0)
+		return err
+	})
+	if err := s.ScheduleRetry(ctx, id, 1, t0.Add(time.Minute), "429"); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ := s.DueWrites(ctx, t0, 10); len(due) != 0 {
+		t.Fatalf("write due too early: %+v", due)
+	}
+	due, _ := s.DueWrites(ctx, t0.Add(2*time.Minute), 10)
+	if len(due) != 1 || due[0].Attempts != 1 || due[0].Fields[canonical.FieldLifecycleStage] != "CUSTOMER" || due[0].OutboxID != id {
+		t.Fatalf("due = %+v, want the one write with attempts 1", due)
+	}
+}
+
+func TestResolveByDomain(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	_ = s.Tx(ctx, func(tx *store.Tx) error { return tx.PutKey("org_A", "domain", "acme.com") })
+	id, ok, err := s.Resolve(ctx, "acme.com")
+	if err != nil || !ok || id != "org_A" {
+		t.Fatalf("Resolve(acme.com) = %q, %v, %v", id, ok, err)
+	}
+	if id, ok, _ := s.Resolve(ctx, "org_Z"); !ok || id != "org_Z" {
+		t.Fatalf("an org id should pass through, got %q %v", id, ok)
+	}
+}
+
+func TestStateRoundTrips(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		if err := tx.PutFieldState("org_A", canonical.FieldName, store.FieldState{AppliedAt: t0, Source: "sys-a", WrittenHash: "h"}); err != nil {
+			return err
+		}
+		if err := tx.PutLifecycle("org_A", store.LifecycleState{Stage: canonical.StageCustomer, Deals: map[canonical.DealID]canonical.DealOutcome{"deal_1": canonical.OutcomeWon}}); err != nil {
+			return err
+		}
+		return tx.PutRecord("org_A", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{canonical.FieldName: "Acme"}, UpdatedAt: t0})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Tx(ctx, func(tx *store.Tx) error {
+		fs, ok, _ := tx.GetFieldState("org_A", canonical.FieldName)
+		if !ok || !fs.AppliedAt.Equal(t0) || fs.WrittenHash != "h" {
+			t.Fatalf("field state = %+v %v", fs, ok)
+		}
+		ls, ok, _ := tx.GetLifecycle("org_A")
+		if !ok || ls.Stage != canonical.StageCustomer || ls.Deals["deal_1"] != canonical.OutcomeWon {
+			t.Fatalf("lifecycle = %+v %v", ls, ok)
+		}
+		r, ok, _ := tx.GetRecord("org_A")
+		if !ok || r.Fields[canonical.FieldName] != "Acme" {
+			t.Fatalf("record = %+v %v", r, ok)
+		}
+		return nil
+	})
+}
