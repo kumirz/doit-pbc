@@ -10,7 +10,7 @@ import (
 // resolveOrganization finds or creates the Organization a change is about:
 // by cross-reference first, then by domain. It never merges on a guess:
 // two candidates, or a candidate that already has a different record in
-// the same system, park the change for a human (DESIGN §3.3).
+// the same system, park the change for a human (DESIGN §2).
 func (r *run) resolveOrganization(domain string) (id string, parked bool, err error) {
 	if id, ok, err := r.tx.LookupXref(r.c.Subject); err != nil || ok {
 		if ok && domain != "" {

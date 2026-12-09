@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Backoff decides when to retry a vendor write (DESIGN B.3): exponential
+// Backoff decides when to retry a vendor write (DESIGN §6): exponential
 // from Base, capped at Cap, with full jitter, never sooner than the
 // vendor's Retry-After; after MaxAttempts the write is dead-lettered.
 type Backoff struct {

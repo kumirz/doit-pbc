@@ -9,7 +9,7 @@ import (
 
 // marketing applies a marketing-stage signal. Only MarketingSource counts,
 // and only up to MarketingCap: marketing can qualify, only a deal makes a
-// customer (DESIGN §4).
+// customer (DESIGN §2).
 func (r *run) marketing(id string, rec *store.Record, ls *store.LifecycleState, v string) (string, error) {
 	f, pol := canonical.FieldMarketingStage, r.p.policy
 	if r.c.Source != pol.MarketingSource {

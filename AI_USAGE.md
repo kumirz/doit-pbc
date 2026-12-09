@@ -6,7 +6,7 @@
 
 **What it was used for**
 - **Research:** Salesforce Change Data Capture (event headers, GAP and overflow events, `changeOrigin`), Salesforce REST error codes, HubSpot CRM v3 batch APIs, webhooks and rate limits.
-- **Design:** drafting DESIGN.md from the brief, then trimming it from about 10,000 words to its current length and moving operations detail to Appendix B.
+- **Design:** drafting DESIGN.md from the brief, then trimming it from about 10,000 words to about three pages, with mapping tables and flow diagrams in appendices.
 - **Study material:** an interactive explainer of the Salesforce and HubSpot adapters, used to prepare for the follow-up discussion. It is not part of the submission.
 - **Code and tests:** a short spec and an eight-task plan were written first, then executed task by task, test first. Each task was committed separately, so the history shows the order.
 
