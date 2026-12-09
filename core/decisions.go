@@ -57,3 +57,14 @@ func echoKey(f canonical.Field) canonical.Field {
 	}
 	return f
 }
+
+// Decisions added after the final review.
+const (
+	// XrefConflict: a delivered write landed on a record already linked to a
+	// different identity; the link is left alone and a person must decide.
+	XrefConflict = "XREF_CONFLICT"
+	// TargetAhead: a lifecycle target shows a later stage than the derived
+	// one. Stages do not move backwards there without a clear, so no write
+	// is sent and a person is told.
+	TargetAhead = "TARGET_AHEAD"
+)

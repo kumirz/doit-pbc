@@ -218,7 +218,7 @@ A crash leaves either all three done or none. A message broker (Kafka, SQS) woul
 
 | Table | Holds |
 |---|---|
-| `inbox` **[slice]** | Every inbound change, UNIQUE on `(source, source_event_id)`: subject key, status, attempts, `next_attempt_at`, last error, canonical payload. A change the core cannot decide ends here as `PARKED_*`. |
+| `inbox` **[slice]** | Every inbound change, UNIQUE on `(source, source_event_id)`: subject key, status, the reason for that status, canonical payload. A change the core cannot decide ends here as `PARKED_*`. |
 | `outbox` **[slice]** | Everything sent out, with a per-subject `sequence`: vendor writes (with a `target`, attempts and a delivery status) and published events. A write that runs out of retries is `DEAD_LETTERED`; one a person must fix is `PARKED_<KIND>`. So a dead letter is an inbox row (the PBC could not decide) or an outbox row (a vendor would not take the write), each with its last error and one replay call. |
 | `identity_xref` **[slice]** | Canonical ID ↔ `(system, object_type, external_id)`, unique per external ID |
 | `identity_keys` **[slice]** | Normalized emails and domains, used for matching |
@@ -227,7 +227,7 @@ A crash leaves either all three done or none. A message broker (Kafka, SQS) woul
 | `canonical_record` | The read table behind the API: current canonical fields as JSON, with `extensions` in a separate column. It is written in the same transaction, and lifecycle is joined from `lifecycle_state` so the stage has one home. |
 | `audit_log` **[slice]** | One row per decision: applied, skipped (and why), rejected, parked, retried, dead-lettered |
 | `identity_conflicts` | Ambiguous matches awaiting a human |
-| `subscription_checkpoint` **[slice]** | The last stored `replay_id` per Salesforce CDC topic. It is written **in the same transaction** as its batch's inbox rows, never before them. |
+| `subscription_checkpoint` | The last stored `replay_id` per Salesforce CDC topic. It is written **in the same transaction** as its batch's inbox rows, never before them. |
 | `reconcile_watermark` | Per system and object: the modified-since time fully covered. It advances only after a slice commits. |
 
 **No table is keyed on a vendor name.** Tables key on `source`, `system` or `target`, so a new system adds rows, not tables (§8).
@@ -246,9 +246,9 @@ Every change takes the same path: adapter → canonical `SourceChange` → inbox
   - The inbox is UNIQUE on `(source, source_event_id)`, so a redelivered event is a no-op.
   - An effect check against `field_state` skips a different message with the same meaning.
   - Every vendor write is keyed on the canonical ID stored in the vendor: a known record is updated by its ID and stamped with it, and a new one is upserted on it, so a retry cannot create a duplicate.
-- **Ordering.** Changes are processed serially per subject; there is no global order. Per-field source timestamps settle late arrivals, which is needed because HubSpot webhooks are unordered.
+- **Ordering.** Changes are processed serially per subject; there is no global order. Writes are coalesced per record and target, so a retry never overtakes a newer value. Per-field source timestamps settle late arrivals, which is needed because HubSpot webhooks are unordered.
 - **Retries [slice].**
-  - `429`, `5xx`, timeouts and Salesforce's lock and limit errors retry with jittered backoff that honours `Retry-After`. After 8 attempts (about 1 hour) the write is dead-lettered.
+  - `429`, `5xx`, timeouts and Salesforce's lock and limit errors retry with jittered backoff that honours `Retry-After`. After 8 attempts (at most about 30 minutes) the write is dead-lettered.
   - Every other error is parked under a named category routed to whoever fixes it, such as `PERMISSION` to the Salesforce admin or `PICKLIST` to the mapping owner.
 - **Rate limits.** There is one token bucket per vendor, at about 80% of its limit, and writes use the batch APIs. Salesforce's daily allowance is shared across the whole org, so the PBC is given its own budget within it.
 - **Partial failure.** There are no distributed transactions. Each flow is a series of idempotent steps whose state lives in its inbox row, so a crash resumes safely.
@@ -452,7 +452,7 @@ HubSpot stage values are pipeline-specific internal IDs, so this table is config
 | SALES_QUALIFIED | salesqualifiedlead | accepted | Lead `Working - Contacted` |
 | ACTIVE_DEAL | opportunity | **rejected** (not owner) | any OPEN deal |
 | CUSTOMER | customer | **rejected** (not owner) | any WON deal |
-| ADVOCATE | evangelist | accepted only if already CUSTOMER | — |
+| ADVOCATE | evangelist | accepted only if already CUSTOMER (the slice rejects it: marketing is capped at SALES_QUALIFIED) | — |
 | FORMER_CUSTOMER | other | `other` is ignored (ambiguous) | — (needs billing) |
 | *(unknown / custom)* | — | **parked** + alert | — |
 
@@ -483,7 +483,7 @@ flowchart TD
     H -- yes --> I["Apply, derive lifecycle, compute target writes"]
     H1 --> K
     I --> K["One transaction: inbox status + field_state + canonical_record<br/>+ audit + outbox (vendor writes and events)"]
-    K --> J["Dispatcher, after commit:<br/>target adapter call, rate-limited"]
+    K --> J["Dispatcher, after commit:<br/>target adapter call<br/>(rate-limited in production; not in the slice)"]
     J -- 2xx --> J1["DELIVERED: record the xref<br/>and the written-value hash"]
     J -- "429 / 5xx / timeout / lock" --> L{"attempts < 8?"}
     L -- yes --> L1["RETRY_SCHEDULED: backoff + jitter,<br/>never sooner than Retry-After"] -.-> J
@@ -524,7 +524,7 @@ sequenceDiagram
         OUT-->>CON: feed, at least once, ordered per subject
         DSP->>OUT: take due writes
         DSP->>HSA: apply write
-        HSA->>HS: batch update company by record ID, stamping canonical_id (rate-limited)
+        HSA->>HS: batch update company by record ID, stamping canonical_id
         alt 429, 5xx or timeout
             HS-->>HSA: 429, Retry-After 10s
             DSP->>OUT: RETRY_SCHEDULED, next attempt in at least 10s
@@ -564,7 +564,7 @@ sequenceDiagram
 
 **Retries and errors [slice].**
 - **Retryable:** `429`, `5xx`, timeouts, `UNABLE_TO_LOCK_ROW`, and `REQUEST_LIMIT_EXCEEDED`. The last is an HTTP 403, a classic trap.
-- **Backoff:** exponential from 15 s to a 15-minute cap, with full jitter, never sooner than `Retry-After`. After 8 attempts (about 1 hour) the write is dead-lettered.
+- **Backoff:** exponential from 15 s to a 15-minute cap, with full jitter, never sooner than `Retry-After`. After 8 attempts (at most about 30 minutes, 15 typical) the write is dead-lettered. A write still pending for a record absorbs newer values for it and keeps its place, so a retried older value never lands after a newer one.
 - **Anything else is parked** under a named category that tells the operator who fixes it. The categories come from HubSpot's own Salesforce connector. Once fixed, an item is replayed with one call.
 
 | Category | Example | Fixed by |

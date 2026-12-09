@@ -291,3 +291,23 @@ func TestE2EEchoSuppressed(t *testing.T) {
 		t.Fatalf("history should show the lifecycle echo skipped:\n%s", hist)
 	}
 }
+
+// Sales objects to HubSpot overwriting Industry: the edit is rejected, and
+// the history must not claim a restore the HubSpot writer never sends.
+func TestE2EIndustryEditRejectedWithoutFalseRestore(t *testing.T) {
+	h := newHarness(t, time.Second)
+	h.upToOpenDeal()
+	h.drain()
+	n := len(h.writes())
+	ev := hsEvent(t, "webhook_industry_change.json")
+	ev.PropertyValue = "BANKING" // a different sector from Salesforce's TECHNOLOGY
+	h.hs(ev)
+	h.drain()
+	hist := h.history()
+	if !strings.Contains(hist, "industrySector  REJECTED_NOT_OWNER  industrySector is owned by salesforce") {
+		t.Fatalf("the industry edit should be rejected:\n%s", hist)
+	}
+	if strings.Contains(hist, "restoring industrySector") || len(h.writes()) != n {
+		t.Fatalf("no industry write is ever sent to HubSpot, so none may be queued or claimed:\n%s", hist)
+	}
+}

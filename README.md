@@ -1,6 +1,6 @@
 # Customer Identity & Lifecycle PBC: working slice
 
-The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it, in Go 1.24 with no C compiler needed (pure-Go SQLite). Everything marked **[slice]** in the design is built here.
+The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it, in Go 1.24 with no C compiler needed (pure-Go SQLite). What the design marks **[slice]** is built here, except the CDC replay checkpoint (listed under *Cut*).
 
 ## Run it
 
@@ -9,6 +9,7 @@ go test ./...                       # every package, about 3 seconds
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
 go run ./cmd/pbc events             # the published event feed, one JSON envelope per line
+go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
 ```
 
 `demo` writes `./pbc.db` (replaced on each run); `--db` picks another file.
@@ -23,13 +24,13 @@ go run ./cmd/pbc events             # the published event feed, one JSON envelop
 | 4 | Identity matching | `core/identity.go`: cross-reference first, then normalized domain (free-mail never matches). Two candidates, or one already linked to a different record in the same system, park as `PARKED_AMBIGUOUS_MATCH` and publish `IdentityConflictDetected`. Nothing is merged on a guess. |
 | 5 | Idempotency | Inbox UNIQUE on `(source, source_event_id)`; an effect check (`SKIPPED_NO_CHANGE`); writes keyed on the canonical ID stored in each vendor. |
 | 6 | Tests | Happy path `TestE2EClosedWonHappyPath`; duplicate `TestE2EDuplicateCDCDelivery`; conflict `TestE2EConflictNameReasserted`; vendor failure with retry `TestE2E429ThenRetry` and `TestTimeoutAfterApplyDoesNotDuplicate`; plus `core/` unit tests for staleness, echoes, parking and dead letters. |
-| 7 | Observability | `audit_log`: one row per decision with a human reason, read by `pbc history`; one structured `slog` line per decision. |
+| 7 | Observability | `audit_log`: one row per decision with a human reason, read by `pbc history`; `pbc parked` lists what needs a person, with the reason; one structured `slog` line per decision. |
 
 **Stubbed.** Both vendors are in-process fakes. The CDC stream is replayed from recorded events in `fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
 
-**Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (the adapter errors rather than guessing); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items; the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
+**Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (the adapter errors rather than guessing); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
 
-**Found while building**, and now in DESIGN: a record the PBC *linked* has never carried the canonical ID, so writes update it by its own ID and stamp it (upserting would have created a duplicate company); and echoes are matched against the last 8 values written to a field, because several writes can land before their echoes return.
+**Found while building**, and now in DESIGN: a record the PBC *linked* has never carried the canonical ID, so writes update it by its own ID and stamp it (upserting would have created a duplicate company); and echoes are matched against the last 8 values written to a field, because several writes can land before their echoes return. A final review then found five more, each fixed with a test that failed first: a retried older write could overwrite a newer one (writes are now coalesced per record); a deal reopened from Closed Lost to Won was read as open; a rejected HubSpot industry edit was logged as "restored" though industry is never written there; our own echo for a not-yet-linked record could create a second organization; and the owner's first value could lose to a provisional one on timestamps.
 
 ## The three riskiest assumptions
 

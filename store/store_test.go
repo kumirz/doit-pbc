@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -171,4 +172,78 @@ func TestStateRoundTrips(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestEnqueueWriteCoalescesPending(t *testing.T) {
+	st := open(t)
+	ctx := context.Background()
+	w := func(f map[canonical.Field]string) canonical.OutboundWrite {
+		return canonical.OutboundWrite{Target: "sys-b", Entity: canonical.EntityOrganization, CanonicalID: "org_A", Fields: f}
+	}
+	_ = st.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.EnqueueWrite(w(map[canonical.Field]string{canonical.FieldName: "Old", canonical.FieldCountryCode: "GB"}), t0)
+		return err
+	})
+	_ = st.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.EnqueueWrite(w(map[canonical.Field]string{canonical.FieldName: "New"}), t0.Add(time.Second))
+		return err
+	})
+	ws, _ := st.Writes(ctx)
+	if len(ws) != 1 || ws[0].Fields[canonical.FieldName] != "New" || ws[0].Fields[canonical.FieldCountryCode] != "GB" {
+		t.Fatalf("writes = %+v, want one pending write with the newest name and the older country", ws)
+	}
+	_ = st.MarkDelivered(ctx, ws[0].OutboxID)
+	_ = st.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.EnqueueWrite(w(map[canonical.Field]string{canonical.FieldName: "Newer"}), t0.Add(2*time.Second))
+		return err
+	})
+	if ws, _ = st.Writes(ctx); len(ws) != 2 {
+		t.Fatalf("after delivery a new write must get its own row, got %d rows", len(ws))
+	}
+}
+
+func TestPutXrefRefusesToRepoint(t *testing.T) {
+	st := open(t)
+	ref := canonical.ExternalRef{System: "sys-b", ObjectType: "org", ExternalID: "901"}
+	err := st.Tx(context.Background(), func(tx *store.Tx) error {
+		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref); err != nil {
+			return err
+		}
+		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref); err != nil {
+			return fmt.Errorf("re-putting the same link must be a no-op: %w", err)
+		}
+		if err := tx.PutXref("org_B", canonical.EntityOrganization, ref); !errors.Is(err, store.ErrXrefTaken) {
+			return fmt.Errorf("re-pointing returned %v, want ErrXrefTaken", err)
+		}
+		if id, _, _ := tx.LookupXref(ref); id != "org_A" {
+			return fmt.Errorf("xref now points to %s", id)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParkedListsInboxAndOutbox(t *testing.T) {
+	st := open(t)
+	ctx := context.Background()
+	c := canonical.SourceChange{Source: "sys-a", SourceEventID: "e1", Kind: canonical.KindOrganizationObserved,
+		Subject: canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "X"}, OccurredAt: t0, Origin: canonical.OriginOther,
+		Organization: &canonical.OrganizationPatch{}}
+	_ = st.Tx(ctx, func(tx *store.Tx) error {
+		id, _, _ := tx.InsertInbox(c, t0)
+		_ = tx.SetInboxStatus(id, "PARKED_MISSING_PARENT", "its organization is not known yet")
+		_, err := tx.EnqueueWrite(canonical.OutboundWrite{Target: "sys-b", CanonicalID: "org_A", Fields: map[canonical.Field]string{canonical.FieldName: "A"}}, t0)
+		return err
+	})
+	ws, _ := st.Writes(ctx)
+	_ = st.FinishWrite(ctx, ws[0].OutboxID, 8, store.WriteDeadLettered, "gave up")
+	items, err := st.Parked(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Status != "PARKED_MISSING_PARENT" || items[0].Reason == "" || items[1].Status != store.WriteDeadLettered || items[1].Kind != "outbox" {
+		t.Fatalf("parked = %+v", items)
+	}
 }

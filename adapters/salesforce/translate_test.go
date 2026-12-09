@@ -210,3 +210,27 @@ func TestOwnWriteIsMarkedPBC(t *testing.T) {
 		t.Fatalf("origin = %s, want PBC", cs[0].Origin)
 	}
 }
+
+// Closed Lost → Closed Won changes StageName and IsWon but not IsClosed, so
+// CDC omits IsClosed: the outcome must come from the whole record, not
+// only the fields the event happens to carry.
+func TestReopenedDealOutcomeUsesWholeRecord(t *testing.T) {
+	for _, c := range []struct {
+		stage string
+		won   bool
+		want  canonical.DealOutcome
+	}{{"Closed Won", true, canonical.OutcomeWon}, {"Closed Lost", false, canonical.OutcomeLost}} {
+		org := salesforce.NewFakeOrg()
+		org.Put("Opportunity", acmeOpp, map[string]any{"AccountId": acmeAccount, "StageName": c.stage, "IsClosed": true, "IsWon": c.won})
+		ev := load(t, "opportunity_closed_won.json")
+		ev.Header.ChangedFields = []string{"StageName", "IsWon", "LastModifiedDate"}
+		ev.Fields = map[string]any{"StageName": c.stage, "IsWon": c.won, "LastModifiedDate": 1796811300000.0}
+		cs, err := newTranslator(org).Translate(context.Background(), ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := cs[0].Deal.Outcome; o == nil || *o != c.want {
+			t.Errorf("%s with IsClosed unchanged: outcome %v, want %s", c.stage, o, c.want)
+		}
+	}
+}

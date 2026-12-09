@@ -97,13 +97,18 @@ func (d *Dispatcher) attempt(ctx context.Context, w store.OutboxWrite) (bool, er
 // (so its echo is recognised). The outbox row is marked last: a crash
 // before that re-sends a write that is already harmless to repeat.
 func (d *Dispatcher) delivered(ctx context.Context, w store.OutboxWrite, res canonical.WriteResult) error {
+	var conflict string
 	err := d.st.Tx(ctx, func(tx *store.Tx) error {
 		if res.ExternalID != "" {
 			if _, has, err := tx.XrefIn(w.CanonicalID, w.Target); err != nil {
 				return err
 			} else if !has {
 				ref := canonical.ExternalRef{System: w.Target, ObjectType: res.ObjectType, ExternalID: res.ExternalID}
-				if err := tx.PutXref(w.CanonicalID, w.Entity, ref); err != nil {
+				if err := tx.PutXref(w.CanonicalID, w.Entity, ref); errors.Is(err, store.ErrXrefTaken) {
+					other, _, _ := tx.LookupXref(ref)
+					conflict = fmt.Sprintf("%s %s %s is already linked to %s; the link was left alone for a person to resolve",
+						w.Target, res.ObjectType, res.ExternalID, other)
+				} else if err != nil {
 					return err
 				}
 			}
@@ -125,6 +130,11 @@ func (d *Dispatcher) delivered(ctx context.Context, w store.OutboxWrite, res can
 	}
 	if err := d.st.MarkDelivered(ctx, w.OutboxID); err != nil {
 		return err
+	}
+	if conflict != "" {
+		if err := d.audit(ctx, w, XrefConflict, conflict); err != nil {
+			return err
+		}
 	}
 	how := "updated"
 	if res.Created {

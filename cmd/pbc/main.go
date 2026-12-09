@@ -3,6 +3,7 @@
 //	pbc demo    [--db pbc.db]                 replay the closed-won story against fake vendors
 //	pbc history <org-id|domain> [--db pbc.db] why a record is the way it is
 //	pbc events  [--db pbc.db]                 the published event feed, one JSON envelope per line
+//	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered writes
 package main
 
 import (
@@ -30,6 +31,7 @@ const usage = `usage:
   pbc demo    [--db pbc.db]
   pbc history <org-id|domain> [--db pbc.db]
   pbc events  [--db pbc.db]
+  pbc parked  [--db pbc.db]
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout)) }
@@ -63,6 +65,8 @@ func run(args []string, out io.Writer) int {
 		err = history(ctx, *db, target, out)
 	case "events":
 		err = events(ctx, *db, out)
+	case "parked":
+		err = parked(ctx, *db, out)
 	default:
 		fmt.Fprint(out, usage)
 		return 2
@@ -110,6 +114,28 @@ func events(ctx context.Context, db string, out io.Writer) error {
 		if err := enc.Encode(r.EventEnvelope); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// parked lists what needs a person. Replay is designed (DESIGN §4) but cut
+// from the slice, so this shows where each item stands and why.
+func parked(ctx context.Context, db string, out io.Writer) error {
+	st, err := store.Open(db)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	items, err := st.Parked(ctx)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		fmt.Fprintln(out, "nothing parked")
+		return nil
+	}
+	for _, it := range items {
+		fmt.Fprintf(out, "%s  %s #%d  %s  %s  %s: %s\n", it.At.UTC().Format(time.RFC3339), it.Kind, it.ID, it.Status, it.System, it.Subject, it.Reason)
 	}
 	return nil
 }

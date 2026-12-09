@@ -210,9 +210,11 @@ func TestSupersededOwnWriteIsStillEcho(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ok := &stubWriter{sys: hs, steps: []stubStep{{res: canonical.WriteResult{ExternalID: "H1", ObjectType: "org"}}}}
 	d := core.NewDispatcher(e.st, []ports.Writer{ok}, testBackoff(), e.clk, log)
+	e.runOnce(d) // SALES_QUALIFIED lands
 	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	e.runOnce(d) // ACTIVE_DEAL lands
 	e.handle(dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon))
-	e.runOnce(d) // delivers SALES_QUALIFIED, ACTIVE_DEAL, CUSTOMER in order
+	e.runOnce(d) // CUSTOMER lands; the echoes have not come back yet
 	n := len(e.writes())
 	late := orgChange(hs, "hs-echo-1", "H1", t0.Add(4*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageActiveDeal)})
 	late.Origin = canonical.OriginPBC
@@ -224,5 +226,48 @@ func TestSupersededOwnWriteIsStillEcho(t *testing.T) {
 	}
 	if e.stage(org) != canonical.StageCustomer {
 		t.Fatalf("stage = %s", e.stage(org))
+	}
+}
+
+// A write waiting on a retry must not be overtaken by a newer write for the
+// same record and then land on top of it.
+func TestNewerWriteIsNotOverwrittenByRetry(t *testing.T) {
+	e := newEnv(t)
+	e.seedLinked()
+	w := &stubWriter{sys: hs, steps: []stubStep{{res: canonical.WriteResult{ExternalID: "H1", ObjectType: "org"}}, {err: retryable(10 * time.Second)},
+		{res: canonical.WriteResult{ExternalID: "H1", ObjectType: "org"}}}}
+	d := core.NewDispatcher(e.st, []ports.Writer{w}, testBackoff(), e.clk, nil)
+	e.runOnce(d) // the seed's write
+	e.handle(orgChange(sf, "sf-r1", "A1", t0.Add(5*time.Minute), canonical.OrganizationPatch{Name: ptr("Acme Corp")}))
+	e.runOnce(d) // 429
+	e.handle(orgChange(sf, "sf-r2", "A1", t0.Add(6*time.Minute), canonical.OrganizationPatch{Name: ptr("Acme Corporation")}))
+	e.runOnce(d)
+	e.clk.Advance(time.Minute)
+	e.runOnce(d)
+	e.clk.Advance(time.Hour)
+	e.runOnce(d)
+	last := w.calls[len(w.calls)-1].Fields[canonical.FieldName]
+	if last != "Acme Corporation" {
+		t.Fatalf("hs ends with name %q after %d calls; the newer value must win", last, len(w.calls))
+	}
+}
+
+// A delivery whose target record is already linked to a different
+// organization must not silently re-point the link.
+func TestDeliveryToRecordLinkedElsewhereRaisesConflict(t *testing.T) {
+	e, d, _, org := dispatchEnv(t, stubStep{res: canonical.WriteResult{ExternalID: "901", ObjectType: "company"}})
+	ref := canonical.ExternalRef{System: hs, ObjectType: "company", ExternalID: "901"}
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error { return tx.PutXref("org_OTHER", canonical.EntityOrganization, ref) })
+	if n := e.runOnce(d); n != 1 {
+		t.Fatalf("delivered %d, want 1", n)
+	}
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error {
+		if id, _, _ := tx.LookupXref(ref); id != "org_OTHER" {
+			t.Errorf("xref re-pointed to %s", id)
+		}
+		return nil
+	})
+	if !strings.Contains(e.history(org), core.XrefConflict) {
+		t.Fatalf("history should flag the conflict:\n%s", e.history(org))
 	}
 }

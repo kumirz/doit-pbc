@@ -279,9 +279,20 @@ func TestStaleChangeSkipped(t *testing.T) {
 func TestMarketingCannotSetCustomer(t *testing.T) {
 	e := newEnv(t)
 	org := e.seedLinked()
+	n := len(e.writes())
 	out := e.handle(orgChange(hs, "hs-8", "H1", t0.Add(5*time.Minute), canonical.OrganizationPatch{MarketingStage: ptr(canonical.StageCustomer)}))
 	if out.Status != core.RejectedNotOwner || e.stage(org) != canonical.StageSalesQualified {
 		t.Fatalf("status %s, stage %s; marketing must not set CUSTOMER", out.Status, e.stage(org))
+	}
+	// hs now shows a stage ahead of the derived one. HubSpot will not move a
+	// stage backwards without a clear, so no write is sent; a person is told.
+	for _, w := range e.writes()[n:] {
+		if _, ok := w.Fields[canonical.FieldLifecycleStage]; ok {
+			t.Fatalf("queued a backward lifecycle write %+v", w)
+		}
+	}
+	if !strings.Contains(e.history(org), core.TargetAhead) {
+		t.Fatalf("history should say hs is ahead and needs a clear:\n%s", e.history(org))
 	}
 }
 
@@ -382,5 +393,33 @@ func TestProvisionalOwnershipBeforeOwnerHasRecord(t *testing.T) {
 	}
 	if !strings.Contains(e.history(out.CanonicalID), "provisional") {
 		t.Fatal("history should say the value is provisional")
+	}
+}
+
+// Our own write to a record we have not linked yet (its delivery timed out
+// and its echo beat the retry) must not create a second organization.
+func TestOwnWriteForUnlinkedRecordCreatesNothing(t *testing.T) {
+	e := newEnv(t)
+	c := orgChange(hs, "hs-echo", "H9", t0, canonical.OrganizationPatch{Name: ptr("Initech")})
+	c.Origin = canonical.OriginPBC
+	if out := e.handle(c); out.Status != core.SkippedEcho || out.CanonicalID != "" {
+		t.Fatalf("outcome = %+v, want SKIPPED_ECHO with no identity", out)
+	}
+	if len(e.events()) != 0 {
+		t.Fatal("no organization may be identified from our own echo")
+	}
+}
+
+// The owner's value replaces a provisional one even if the owner's change
+// is older: provisional means "until the owner speaks".
+func TestOwnerReplacesProvisionalValueEvenIfOlder(t *testing.T) {
+	e := newEnv(t)
+	out := e.handle(orgChange(hs, "hs-1", "H1", t0.Add(10*time.Minute), canonical.OrganizationPatch{Name: ptr("Initech"), PrimaryDomain: ptr("initech.com")}))
+	sfOut := e.handle(orgChange(sf, "sf-1", "A1", t0, canonical.OrganizationPatch{Name: ptr("Initech Corp"), PrimaryDomain: ptr("initech.com")}))
+	if sfOut.CanonicalID != out.CanonicalID {
+		t.Fatal("sf account should link by domain")
+	}
+	if got := e.record(out.CanonicalID).Fields[canonical.FieldName]; got != "Initech Corp" {
+		t.Fatalf("name = %q, want the owner's Initech Corp over the provisional value", got)
 	}
 }

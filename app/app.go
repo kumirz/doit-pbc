@@ -23,12 +23,16 @@ import (
 func DefaultPolicy() core.Policy {
 	sf, hs := canonical.SystemID(salesforce.System), canonical.SystemID(hubspot.System)
 	owned := core.Rule{Kind: core.OwnedBy, Owner: sf, PropagateTo: []canonical.SystemID{hs}}
+	// Industry is owned by Salesforce but never written to HubSpot: a sector
+	// cannot be expanded back to one of HubSpot's ~150 values (DESIGN A.2),
+	// so HubSpot's own value is left alone and its edits are only rejected.
+	ownedKept := core.Rule{Kind: core.OwnedBy, Owner: sf}
 	fill := core.Rule{Kind: core.FillIfEmpty, Owner: sf, Secondary: hs, PropagateTo: []canonical.SystemID{sf}}
 	return core.Policy{
 		Fields: map[canonical.Field]core.Rule{
 			canonical.FieldName:           owned,
 			canonical.FieldPrimaryDomain:  owned,
-			canonical.FieldIndustrySector: owned,
+			canonical.FieldIndustrySector: ownedKept,
 			canonical.FieldEmployeeBand:   fill,
 			canonical.FieldCountryCode:    fill,
 		},

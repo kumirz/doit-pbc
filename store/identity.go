@@ -21,12 +21,21 @@ func (t *Tx) LookupXref(ref canonical.ExternalRef) (string, bool, error) {
 	return id, err == nil, err
 }
 
-// PutXref links an external record to a canonical id.
+// PutXref links an external record to a canonical id. It never re-points
+// an existing link: that is an identity decision for a person, so linking
+// a record already linked elsewhere returns ErrXrefTaken.
 func (t *Tx) PutXref(canonicalID string, e canonical.EntityType, ref canonical.ExternalRef) error {
-	_, err := t.tx.Exec(`INSERT INTO identity_xref (canonical_id, entity_type, system, object_type, external_id)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (system, object_type, external_id) DO UPDATE SET canonical_id = excluded.canonical_id`,
-		canonicalID, string(e), string(ref.System), ref.ObjectType, ref.ExternalID)
-	return err
+	if _, err := t.tx.Exec(`INSERT INTO identity_xref (canonical_id, entity_type, system, object_type, external_id)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (system, object_type, external_id) DO NOTHING`,
+		canonicalID, string(e), string(ref.System), ref.ObjectType, ref.ExternalID); err != nil {
+		return err
+	}
+	if id, _, err := t.LookupXref(ref); err != nil {
+		return err
+	} else if id != canonicalID {
+		return ErrXrefTaken
+	}
+	return nil
 }
 
 // XrefIn returns the external record a canonical id has in one system.

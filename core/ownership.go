@@ -11,6 +11,15 @@ import (
 // organization processes an Organization change.
 func (r *run) organization() (Outcome, error) {
 	fields := r.c.Organization.Fields()
+	if r.c.Origin == canonical.OriginPBC {
+		// Our own write to a record we have not linked yet: its delivery
+		// timed out and the echo beat the retry. The delivery records the
+		// link; matching it here would create a second organization.
+		if _, linked, err := r.tx.LookupXref(r.c.Subject); err != nil || !linked {
+			return Outcome{SkippedEcho, ""}, firstErr(err, r.audit("", "", SkippedEcho,
+				"our own write to a record not linked yet; its delivery links it", nil))
+		}
+	}
 	id, parked, err := r.resolveOrganization(fields[canonical.FieldPrimaryDomain])
 	if err != nil || parked {
 		return Outcome{ParkedAmbiguous, id}, err
@@ -106,15 +115,18 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 	if err != nil {
 		return "", err
 	}
-	if staleWhy != "" {
+	src := r.c.Source
+	rule, ruled := r.p.policy.Fields[f]
+	// A provisional value (set by a non-owner before the owner had a record)
+	// gives way to the owner's first value, whatever the timestamps say.
+	ownerOverProvisional := ruled && src == rule.Owner && fs.Source != "" && fs.Source != rule.Owner
+	if staleWhy != "" && !ownerOverProvisional {
 		return SkippedStale, r.audit(id, f, SkippedStale, staleWhy, nil)
 	}
 	cur := rec.Fields[f]
 	if cur == v {
 		return SkippedNoChange, r.audit(id, f, SkippedNoChange, "already "+quote(v), nil)
 	}
-	src := r.c.Source
-	rule, ruled := r.p.policy.Fields[f]
 	reason := "accepted from " + string(src)
 	if ruled && src != rule.Owner {
 		switch rule.Kind {
@@ -176,3 +188,12 @@ func (r *run) reject(id string, rule Rule, f canonical.Field, cur, v, reason str
 }
 
 func quote(s string) string { return fmt.Sprintf("%q", s) }
+
+func firstErr(errs ...error) error {
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}

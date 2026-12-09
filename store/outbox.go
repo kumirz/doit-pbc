@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"doit-pbc/canonical"
@@ -18,8 +20,35 @@ const (
 )
 
 // EnqueueWrite queues a vendor write, in the same transaction as the state
-// change that caused it.
+// change that caused it. A write still pending for the same target and
+// record absorbs it (later values win) and keeps its place and backoff, so
+// an older value waiting on a retry can never land after a newer one.
 func (t *Tx) EnqueueWrite(w canonical.OutboundWrite, now time.Time) (int64, error) {
+	var id int64
+	var raw string
+	err := t.tx.QueryRow(`SELECT id, payload FROM outbox WHERE kind = 'VENDOR_WRITE' AND status = ? AND target = ? AND subject_id = ?
+		ORDER BY id LIMIT 1`, WritePending, string(w.Target), w.CanonicalID).Scan(&id, &raw)
+	switch {
+	case err == nil:
+		var pending canonical.OutboundWrite
+		if err := json.Unmarshal([]byte(raw), &pending); err != nil {
+			return 0, err
+		}
+		for f, v := range w.Fields {
+			pending.Fields[f] = v
+		}
+		if w.ExternalID != "" {
+			pending.ExternalID = w.ExternalID
+		}
+		merged, err := json.Marshal(pending)
+		if err != nil {
+			return 0, err
+		}
+		_, err = t.tx.Exec(`UPDATE outbox SET payload = ? WHERE id = ?`, string(merged), id)
+		return id, err
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, err
+	}
 	payload, err := json.Marshal(w)
 	if err != nil {
 		return 0, err

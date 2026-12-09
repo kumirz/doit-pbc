@@ -226,8 +226,19 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 	}
 	// Outcome comes from the flags, never the label, so renamed or custom
 	// stages still give the right outcome.
+	// The record as it now stands: the re-read (or the event itself) with
+	// the event's sent fields on top. Closed Lost → Closed Won leaves
+	// IsClosed unchanged, so CDC omits it; reading only the event would see
+	// an open deal.
+	whole := map[string]any{}
+	for k, v := range ctxFields {
+		whole[k] = v
+	}
+	for k := range sent {
+		whole[k] = f[k]
+	}
 	if sent["IsClosed"] || sent["IsWon"] {
-		d.Outcome = ptr(outcome(f))
+		d.Outcome = ptr(outcome(whole))
 	}
 	if sent["Amount"] {
 		if amt, ok := f["Amount"].(float64); ok {
@@ -242,11 +253,7 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 		// One Salesforce field means "expected" while open and "actual" once
 		// closed: split it by the record's state.
 		if date, ok := closeDate(f["CloseDate"]); ok {
-			flags := f
-			if !sent["IsClosed"] {
-				flags = ctxFields
-			}
-			if closed, _ := flags["IsClosed"].(bool); closed {
+			if closed, _ := whole["IsClosed"].(bool); closed {
 				d.ClosedOn = ptr(date)
 			} else {
 				d.ExpectedCloseDate = ptr(date)

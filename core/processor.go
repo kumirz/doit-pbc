@@ -102,7 +102,11 @@ func (r *run) handle() (Outcome, error) {
 	if err != nil {
 		return out, err
 	}
-	return out, r.tx.SetInboxStatus(inboxID, out.Status, "")
+	reason := ""
+	if strings.HasPrefix(out.Status, "PARKED_") && len(r.logs) > 0 {
+		reason = r.logs[len(r.logs)-1].Reason
+	}
+	return out, r.tx.SetInboxStatus(inboxID, out.Status, reason)
 }
 
 // parkUnmapped holds a change carrying a value with no canonical meaning:

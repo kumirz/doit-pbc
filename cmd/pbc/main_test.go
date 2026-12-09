@@ -45,3 +45,22 @@ func TestUnknownCommandIsUsageError(t *testing.T) {
 		t.Fatalf("history of an unknown domain exited %d, want 1", code)
 	}
 }
+
+func TestParkedListsWhatNeedsAPerson(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "pbc.db")
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", db}, &out); code != 0 {
+		t.Fatalf("demo exited %d", code)
+	}
+	out.Reset()
+	if code := run([]string{"parked", "--db", db}, &out); code != 0 || !strings.Contains(out.String(), "nothing parked") {
+		t.Fatalf("after a clean demo, parked exited %d with:\n%s", code, out.String())
+	}
+	if err := parkUnknownDeal(db); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"parked", "--db", db}, &out); code != 0 || !strings.Contains(out.String(), "PARKED_MISSING_PARENT") || !strings.Contains(out.String(), "not known yet") {
+		t.Fatalf("parked exited %d, want the missing-parent deal with its reason:\n%s", code, out.String())
+	}
+}

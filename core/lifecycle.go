@@ -118,6 +118,11 @@ func (r *run) reassertLifecycle(id string, rec *store.Record, fields map[canonic
 	if fs, ok, err := r.tx.GetFieldState(id, canonical.FieldMarketingStage); err != nil || (ok && r.c.OccurredAt.Before(fs.AppliedAt)) {
 		return err // a stale signal says nothing about what the target shows now
 	}
+	if canonical.LifecycleStage(v).Rank() > canonical.LifecycleStage(stage).Rank() {
+		return r.audit(id, canonical.FieldLifecycleStage, TargetAhead, fmt.Sprintf(
+			"%s shows %s, ahead of the derived %s; it will not move a stage backwards without a clear, so a person must clear it there",
+			r.c.Source, v, stage), nil)
+	}
 	if err := r.queueLifecycleWrite(id, r.c.Source, rec, canonical.LifecycleStage(stage)); err != nil {
 		return err
 	}
