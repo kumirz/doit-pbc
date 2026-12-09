@@ -38,8 +38,6 @@ docker compose run --rm test              # every test
 
 **Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (the adapter errors rather than guessing); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
 
-**Found while building**, and now in DESIGN: a record the PBC *linked* has never carried the canonical ID, so writes update it by its own ID and stamp it (upserting would have created a duplicate company); and echoes are matched against the last 8 values written to a field, because several writes can land before their echoes return. A final review then found five more, each fixed with a test that failed first: a retried older write could overwrite a newer one (writes are now coalesced per record); a deal reopened from Closed Lost to Won was read as open; a rejected HubSpot industry edit was logged as "restored" though industry is never written there; our own echo for a not-yet-linked record could create a second organization; and the owner's first value could lose to a provisional one on timestamps.
-
 ## The three riskiest assumptions
 
 1. **Domain identifies an Organization.** Subsidiaries, agencies and shared domains break it. The slice parks those rather than guessing, which is safe but could swamp a human queue in a messy CRM. It needs measuring against real data before go-live.
