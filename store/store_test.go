@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,5 +246,32 @@ func TestParkedListsInboxAndOutbox(t *testing.T) {
 	}
 	if len(items) != 2 || items[0].Status != "PARKED_MISSING_PARENT" || items[0].Reason == "" || items[1].Status != store.WriteDeadLettered || items[1].Kind != "outbox" {
 		t.Fatalf("parked = %+v", items)
+	}
+}
+
+// A domain two organizations hold must not quietly pick one: the operator
+// would read the wrong record's history without knowing.
+func TestResolveAmbiguousDomainNamesEveryMatch(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	_ = s.Tx(ctx, func(tx *store.Tx) error {
+		return errors.Join(tx.PutKey("org_B", "domain", "acme.com"), tx.PutKey("org_A", "domain", "acme.com"))
+	})
+	id, ok, err := s.Resolve(ctx, "acme.com")
+	var amb *store.AmbiguousError
+	if !errors.As(err, &amb) || ok || id != "" {
+		t.Fatalf("Resolve = %q, %v, %v; want an AmbiguousError", id, ok, err)
+	}
+	if strings.Join(amb.IDs, ",") != "org_A,org_B" || !strings.Contains(err.Error(), "org_A") || !strings.Contains(err.Error(), "org_B") {
+		t.Fatalf("error = %v (ids %v), want both organizations named", err, amb.IDs)
+	}
+}
+
+// A database error is an error, not "no organization".
+func TestResolveReturnsDatabaseErrors(t *testing.T) {
+	s := open(t)
+	s.Close()
+	if _, _, err := s.Resolve(context.Background(), "acme.com"); err == nil {
+		t.Fatal("Resolve on a closed store returned no error")
 	}
 }

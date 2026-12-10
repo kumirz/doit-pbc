@@ -40,11 +40,18 @@ func (w Writer) Apply(ctx context.Context, ow canonical.OutboundWrite) (canonica
 		case canonical.FieldPrimaryDomain:
 			props["domain"] = v
 		case canonical.FieldLifecycleStage:
-			if hs, ok := lifecycleOut[canonical.LifecycleStage(v)]; ok {
-				props["lifecyclestage"] = hs
+			hs, ok := lifecycleOut[canonical.LifecycleStage(v)]
+			if !ok {
+				return canonical.WriteResult{}, &canonical.VendorError{Kind: canonical.ErrValidation, Message: fmt.Sprintf("hubspot writer: no lifecyclestage for %q", v)}
 			}
-			// industrySector is never written: a sector cannot be expanded
-			// back to one of HubSpot's ~150 values (DESIGN A.2).
+			props["lifecyclestage"] = hs
+		case canonical.FieldIndustrySector:
+			// Never written: a sector cannot be expanded back to one of
+			// HubSpot's ~150 values (DESIGN A.2).
+		default:
+			// Refuse rather than skip: a skipped field would be marked
+			// DELIVERED without ever reaching HubSpot.
+			return canonical.WriteResult{}, &canonical.VendorError{Kind: canonical.ErrValidation, Message: fmt.Sprintf("hubspot writer: no company property for %s", f)}
 		}
 	}
 	// A known company is updated by record id, stamping canonical_id: one the

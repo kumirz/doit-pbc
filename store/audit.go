@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -77,8 +78,19 @@ func (s *Store) History(ctx context.Context, canonicalID string) ([]AuditEntry, 
 	return out, rows.Err()
 }
 
+// AmbiguousError says an operator's input matches more than one record.
+type AmbiguousError struct {
+	Input string
+	IDs   []string
+}
+
+func (e *AmbiguousError) Error() string {
+	return fmt.Sprintf("%q matches %d organizations (%s); give one of these ids instead", e.Input, len(e.IDs), strings.Join(e.IDs, ", "))
+}
+
 // Resolve turns an operator's input into a canonical id: an "org_" id is
-// returned as is; anything else is looked up as a domain key.
+// returned as is; anything else is looked up as a domain key. A domain held
+// by more than one organization returns an *AmbiguousError naming them all.
 func (s *Store) Resolve(ctx context.Context, idOrDomain string) (string, bool, error) {
 	if strings.HasPrefix(idOrDomain, "org_") || strings.HasPrefix(idOrDomain, "deal_") || strings.HasPrefix(idOrDomain, "per_") {
 		return idOrDomain, true, nil
@@ -87,10 +99,28 @@ func (s *Store) Resolve(ctx context.Context, idOrDomain string) (string, bool, e
 	if !ok {
 		return "", false, nil
 	}
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT canonical_id FROM identity_keys WHERE key_type = 'domain' AND key_value = ? ORDER BY canonical_id LIMIT 1`, key).Scan(&id)
+	rows, err := s.db.QueryContext(ctx, `SELECT canonical_id FROM identity_keys WHERE key_type = 'domain' AND key_value = ? ORDER BY canonical_id`, key)
 	if err != nil {
-		return "", false, nil
+		return "", false, err
 	}
-	return id, true, nil
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	switch len(ids) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return ids[0], true, nil
+	default:
+		return "", false, &AmbiguousError{Input: idOrDomain, IDs: ids}
+	}
 }

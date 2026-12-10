@@ -155,3 +155,27 @@ func TestWriterUpdateOfMissingCompanyIsNotFound(t *testing.T) {
 		t.Fatalf("vendor error = %+v, want NOT_FOUND", ve)
 	}
 }
+
+// A field the writer has no HubSpot property for must fail the write, not
+// be skipped while the row is marked DELIVERED. Industry is the one
+// deliberate exception (TestWriterNeverWritesIndustry).
+func TestWriterRefusesFieldItCannotMap(t *testing.T) {
+	for name, edit := range map[string]func(canonical.OutboundWrite){
+		"unmapped field":    func(w canonical.OutboundWrite) { w.Fields[canonical.FieldEmployeeBand] = "51-200" },
+		"unknown lifecycle": func(w canonical.OutboundWrite) { w.Fields[canonical.FieldLifecycleStage] = "BOGUS" },
+	} {
+		w, api := newWriter(t, time.Second)
+		wr := lifecycleWrite(canonical.StageCustomer)
+		edit(wr)
+		_, err := w.Apply(context.Background(), wr)
+		if err == nil {
+			t.Fatalf("%s: write succeeded", name)
+		}
+		if ve := vendorErr(t, err); ve.Kind != canonical.ErrValidation {
+			t.Fatalf("%s: vendor error = %+v, want VALIDATION", name, ve)
+		}
+		if api.CompanyCount() != 0 {
+			t.Fatalf("%s: a partial write reached HubSpot", name)
+		}
+	}
+}
