@@ -5,7 +5,7 @@ numbered steps: Acme's road to a closed-won customer (steps 1 to 7), then Globex
 follows each one: where it went, what every stage decided, and which rows it left in SQLite.
 
 It was written from a fresh run and from reading the code each step runs; the line references were last
-checked against commit `e23dcbb` (branch `feat/demo-hubspot-first`). Ids, trace ids and timestamps change on every run.
+checked against commit `d103a6e` (branch `main`). Ids, trace ids and timestamps change on every run.
 
 - [Reading `demo --verbose`](#reading-demo---verbose)
 - [The pipeline every step goes through](#the-pipeline-every-step-goes-through)

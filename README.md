@@ -96,7 +96,7 @@ Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `R
 ## The three riskiest assumptions
 
 1. **Domain identifies an Organization.** Subsidiaries, agencies and shared domains break it. The slice parks those rather than guessing, which is safe but could swamp a human queue in a messy CRM. It needs measuring against real data before go-live.
-2. **Ownership can be fixed per field.** Salesforce owns name, domain and industry; HubSpot may only fill employee band and country. For People the design goes further and switches owner on lifecycle (DESIGN §2). Sales Ops and Marketing Ops have to agree to the table, or the PBC will enforce rules nobody accepted.
+2. **Ownership can be fixed per field.** Salesforce owns name, domain and industry; HubSpot may set them only while Salesforce has no record of the organization, and may only fill employee band and country. For People the design splits by kind of data: Salesforce owns the static data (name, title, phone, organization), HubSpot the lifecycle stage (DESIGN §2). Sales Ops and Marketing Ops have to agree to the table, or the PBC will enforce rules nobody accepted.
 3. **The vendors behave as modelled.** The fakes follow the documentation: CDC update events without `AccountId`, GAP events, `REQUEST_LIMIT_EXCEEDED` as a 403, HubSpot's 429 with `Retry-After`, `sourceId` identifying our own writes, and the batch update and upsert endpoints. None of it has been checked against a real org or portal.
 
 AI tools were used; see [AI_USAGE.md](AI_USAGE.md).
