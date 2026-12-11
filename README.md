@@ -20,8 +20,8 @@ The same commands work two ways. Pick one.
 ```sh
 cd code
 go test ./...                       # every package, about 3 seconds
-go test -v ./e2e                    # the closed-won end-to-end suite, test by test
-go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
+go test -v ./e2e                    # the end-to-end suite, test by test
+go run ./cmd/pbc demo               # replays the closed-won story and a HubSpot-first one, then prints both histories
 go run ./cmd/pbc demo --step        # the same, waiting for Enter before each step: for presenting it live
 go run ./cmd/pbc demo --verbose     # also prints each vendor event, how the adapter translated it, and every table row it changed
 go run ./cmd/pbc demo --step --verbose             # both: one step at a time, with its data (the way to present it)
@@ -31,7 +31,7 @@ go run ./cmd/pbc events             # the published event feed, one JSON envelop
 go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
 ```
 
-`demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file. With `--step` it stops before each of the seven steps and before the closing history; if input ends, it runs on to the end. With `--verbose`, each change shows:
+`demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file. With `--step` it stops before each of the eleven steps and before the closing history; if input ends, it runs on to the end. With `--verbose`, each change shows:
 
 - the vendor event exactly as sent;
 - how the adapter translated it, one line per mapping: the vendor value, the canonical value it became, and why (e.g. `Website "https://www.acme.com/en" → primaryDomain acme.com`), including the re-reads it made;
@@ -40,6 +40,8 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 - after each dispatcher run, the outbox rows it delivered or retried (step 4 shows HubSpot's 429 and the retry that lands).
 
 Tables fit the terminal: values longer than 32 characters are cut with `…` in the middle (canonical ids stay whole), and a table still wider than the window continues in a second table, titled `(continued)`, that repeats `op` and the row's key column. `--width N` wraps to N columns instead of the window's width, and `--width 0` never wraps (useful with `less -S`).
+
+The demo tells two stories. Steps 1 to 7 take Acme from a new Salesforce Account to a customer: HubSpot links by domain, a deal is won, HubSpot answers 429 once, an event is redelivered, a HubSpot rename is rejected, and the PBC's own writes come back as echoes. Steps 8 to 11 start on the other side: Marketing creates Globex in HubSpot before Sales has an Account. While Salesforce has no record, HubSpot's values are accepted as provisional (a rename too), and nothing is written to Salesforce. When Sales creates the Account, it links by domain, Salesforce's name replaces HubSpot's and is written back to HubSpot, and from then on a HubSpot rename is rejected.
 
 The two flags combine: `demo --step --verbose`. With `--step`, each prompt names the next step and says in one line what it does, e.g. `Press Enter for step 4: The deal is Closed Won, so the Organization becomes a CUSTOMER; HubSpot answers 429 once`.
 
@@ -67,7 +69,7 @@ docker compose run --rm pbc parked                   # go run ./cmd/pbc parked
 
 ## Demo walkthrough
 
-[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's seven steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
+[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's eleven steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
 
 - a swimlane (sequence) diagram of Salesforce, adapters, core, SQLite, dispatcher and HubSpot, with the core's one transaction shaded;
 - a stage-by-stage table linking to the exact lines of code;
