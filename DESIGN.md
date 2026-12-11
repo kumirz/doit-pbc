@@ -51,8 +51,6 @@ The PBC defines a vendor-neutral vocabulary shared by Sales and Marketing.
 | **Person** | An individual we can contact, identified by email, who may belong to one Organization. |
 | **Deal** | A commercial opportunity with one Organization, with its value, stage and outcome. |
 | **Lifecycle stage** | The furthest point an Organization or Person has reached in their relationship with us. |
-| **Prospect** | An Organization or Person that has shown interest but that neither team has qualified yet. |
-| **Buyer** | An Organization or Person that has paid for anything, including a self-serve purchase or a trial upgrade. A fact about them, not a lifecycle stage (see §8.2). |
 
 #### Resolving differences between Sales and Marketing terminology
 
@@ -135,7 +133,7 @@ People (Contact, Lead) are mapped at the object level only; the working slice co
 | Canonical lifecycle stage | HubSpot `lifecyclestage` | Note |
 | --- | --- | --- |
 | `SUBSCRIBER` | `subscriber` | |
-| `PROSPECT` | `lead` | HubSpot's "lead" is our Prospect (§3.1). |
+| `PROSPECT` | `lead` | HubSpot's "lead" maps to Prospect. |
 | `MARKETING_QUALIFIED` | `marketingqualifiedlead` | |
 | `SALES_QUALIFIED` | `salesqualifiedlead` | The highest stage HubSpot can set. |
 | `ACTIVE_DEAL` | `opportunity` | Set by the PBC from an open Deal. |
