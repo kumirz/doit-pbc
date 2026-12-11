@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // keyboard presses Enter on every read and records what was on screen at
@@ -107,10 +108,13 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 		want []string
 	}{
 		{1, []string{"vendor event", "ChangeEventHeader", "001Hs000034AcmeAAA", `"Website": "https://www.acme.com/en"`, `"commitNumber"`, "SourceChange", "Acme Inc",
-			"+ canonical_record", "+ identity_xref salesforce/Account/001Hs000034AcmeAAA", "+ identity_keys"}},
-		{2, []string{"company.creation", `"changeFlag": "CREATED"`, "+ identity_xref hubspot/company/9001",
-			"~ lifecycle_state", "stage: (none) → SALES_QUALIFIED", "~ canonical_record", "lifecycleStage: (none) → SALES_QUALIFIED"}},
-		{3, []string{"+ canonical_record", "ACTIVE_DEAL"}},
+			"canonical_record (ORGANIZATION)", "│ op │ canonical_id │ entity_type │", "│ + │ org_", "│ Acme Inc │",
+			"identity_xref", "│ op │ system │ object_type │ external_id │ canonical_id │ entity_type │",
+			"│ + │ salesforce │ Account │ 001Hs000034AcmeAAA │ org_",
+			"identity_keys", "│ op │ key_type │ key_value │ canonical_id │", "│ + │ domain │ acme.com │ org_"}},
+		{2, []string{"company.creation", `"changeFlag": "CREATED"`, "│ + │ hubspot │ company │ 9001 │ org_",
+			"lifecycle_state", "│ op │ canonical_id │ stage │ marketing_stage │ deals │", "│ was │ org_", "│ now │ org_", "│ lifecycleStage │ marketingStage │ name │", "│ SALES_QUALIFIED │ SALES_QUALIFIED │"}},
+		{3, []string{"canonical_record (DEAL)", "│ + │ deal_", "│ Acme - Platform 2027 │", "ACTIVE_DEAL"}},
 		{5, []string{"vendor event", "no canonical change"}},
 	}
 	for _, c := range checks {
@@ -119,6 +123,32 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 				t.Errorf("step %d lacks %q:\n%s", c.step, w, s[c.step])
 			}
 		}
+	}
+}
+
+func TestDemoVerboseTablesAreAligned(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose"}, nil, &out); code != 0 {
+		t.Fatalf("demo --verbose exited %d", code)
+	}
+	tables, width := 0, -1
+	for _, line := range strings.Split(out.String(), "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		if trimmed == "" || !strings.ContainsRune("┌│├└", []rune(trimmed)[0]) {
+			width = -1
+			continue
+		}
+		w := utf8.RuneCountInString(line)
+		switch {
+		case strings.HasPrefix(trimmed, "┌"):
+			tables++
+			width = w
+		case w != width:
+			t.Errorf("table line is %d runes wide, its table is %d: %q", w, width, line)
+		}
+	}
+	if tables < 10 {
+		t.Errorf("found %d tables in demo --verbose, want one per changed SQLite table (at least 10)", tables)
 	}
 }
 

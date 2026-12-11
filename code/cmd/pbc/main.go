@@ -19,9 +19,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
-	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"doit-pbc/adapters/hubspot"
 	"doit-pbc/adapters/salesforce"
@@ -313,90 +315,115 @@ func pruneNulls(v any) any {
 	return prune(x)
 }
 
-// printRowDiff prints the canonical rows a change created (+), updated (~,
-// with each changed column as old → new) or removed (-), or says that it
-// touched none.
+// gridLine is one line of a printed table: an op (+ created, - removed,
+// was/now for the two sides of an update) and the row it shows.
+type gridLine struct {
+	op  string
+	row store.Row
+}
+
+// printRowDiff prints the canonical rows a change created, updated or
+// removed, as one bordered table per SQLite table with its real columns,
+// or says that it touched none. canonical_record gets one table per
+// entity type, since organizations and deals have different fields.
 func printRowDiff(out io.Writer, before, after []store.Row) {
 	key := func(r store.Row) string { return r.Table + "\x00" + r.Key }
+	group := func(r store.Row) string {
+		if r.Table == "canonical_record" {
+			return r.Table + " (" + r.Cols["entity_type"] + ")"
+		}
+		return r.Table
+	}
 	was := map[string]store.Row{}
 	for _, r := range before {
 		was[key(r)] = r
 	}
-	var lines []string
+	groups := map[string][]gridLine{}
+	var order []string
+	add := func(op string, r store.Row) {
+		g := group(r)
+		if _, ok := groups[g]; !ok {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], gridLine{op, r})
+	}
 	for _, r := range after {
 		old, ok := was[key(r)]
 		delete(was, key(r))
-		if !ok {
-			lines = append(lines, created(r)...)
-			continue
-		}
-		if changed := colDiff(old.Cols, r.Cols); len(changed) > 0 {
-			lines = append(lines, fmt.Sprintf("      ~ %-16s %s", r.Table, r.Key))
-			for _, c := range changed {
-				lines = append(lines, "          "+c)
-			}
+		switch {
+		case !ok:
+			add("+", r)
+		case !maps.Equal(old.Cols, r.Cols):
+			add("was", old)
+			add("now", r)
 		}
 	}
 	for _, r := range before {
 		if _, gone := was[key(r)]; gone {
-			lines = append(lines, fmt.Sprintf("      - %-16s %s  %s", r.Table, r.Key, r.Value()))
+			add("-", r)
 		}
 	}
-	if len(lines) == 0 {
+	if len(order) == 0 {
 		fmt.Fprintln(out, "   canonical database: no canonical change")
 		return
 	}
 	fmt.Fprintln(out, "   canonical database:")
+	for _, g := range order {
+		printGrid(out, g, groups[g])
+	}
+}
+
+// printGrid prints one bordered table, like sqlite3 -box. Its columns are
+// the union of its rows' columns, taken newest row first so an update's
+// "now" row sets the order and a column it gained is not pushed to the
+// end; a row without a column gets an empty cell.
+func printGrid(out io.Writer, title string, lines []gridLine) {
+	header := []string{"op"}
+	seen := map[string]bool{}
+	for i := len(lines) - 1; i >= 0; i-- {
+		for _, c := range lines[i].row.Order {
+			if !seen[c] {
+				seen[c] = true
+				header = append(header, c)
+			}
+		}
+	}
+	cells := [][]string{header}
 	for _, l := range lines {
-		fmt.Fprintln(out, l)
-	}
-}
-
-// created renders a new row: on one line when it is short, otherwise one
-// column per line so a whole record stays readable.
-func created(r store.Row) []string {
-	if len(r.Cols) <= 2 {
-		return []string{fmt.Sprintf("      + %-16s %s  %s", r.Table, r.Key, r.Value())}
-	}
-	out := []string{fmt.Sprintf("      + %-16s %s", r.Table, r.Key)}
-	names := make([]string, 0, len(r.Cols))
-	for k := range r.Cols {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	for _, k := range names {
-		out = append(out, fmt.Sprintf("          %s: %s", k, r.Cols[k]))
-	}
-	return out
-}
-
-// colDiff lists the columns whose value differs, as "name: old → new" in
-// name order; a column that is absent on one side shows as (none).
-func colDiff(old, cur map[string]string) []string {
-	names := map[string]bool{}
-	for k := range old {
-		names[k] = true
-	}
-	for k := range cur {
-		names[k] = true
-	}
-	var out []string
-	for k := range names {
-		o, oOK := old[k]
-		c, cOK := cur[k]
-		if oOK == cOK && o == c {
-			continue
+		row := []string{l.op}
+		for _, c := range header[1:] {
+			row = append(row, l.row.Cols[c])
 		}
-		if !oOK {
-			o = "(none)"
-		}
-		if !cOK {
-			c = "(none)"
-		}
-		out = append(out, fmt.Sprintf("%s: %s → %s", k, o, c))
+		cells = append(cells, row)
 	}
-	sort.Strings(out)
-	return out
+	widths := make([]int, len(header))
+	for _, row := range cells {
+		for i, c := range row {
+			widths[i] = max(widths[i], utf8.RuneCountInString(c))
+		}
+	}
+	rule := func(left, mid, right string) string {
+		parts := make([]string, len(widths))
+		for i, w := range widths {
+			parts[i] = strings.Repeat("─", w+2)
+		}
+		return "      " + left + strings.Join(parts, mid) + right
+	}
+	line := func(row []string) string {
+		parts := make([]string, len(row))
+		for i, c := range row {
+			parts[i] = c + strings.Repeat(" ", widths[i]-utf8.RuneCountInString(c))
+		}
+		return "      │ " + strings.Join(parts, " │ ") + " │"
+	}
+	fmt.Fprintf(out, "      %s\n", title)
+	fmt.Fprintln(out, rule("┌", "┬", "┐"))
+	fmt.Fprintln(out, line(cells[0]))
+	fmt.Fprintln(out, rule("├", "┼", "┤"))
+	for _, row := range cells[1:] {
+		fmt.Fprintln(out, line(row))
+	}
+	fmt.Fprintln(out, rule("└", "┴", "┘"))
 }
 
 func (n *narrator) drain(ctx context.Context) error {

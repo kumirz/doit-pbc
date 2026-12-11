@@ -33,7 +33,7 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 
 - the vendor event exactly as sent;
 - the `SourceChange` the adapter made of it;
-- the canonical rows it created (`+`) or updated (`~`, column by column), or `no canonical change`.
+- the canonical rows it touched, as one table per SQLite table with its real columns: `+` for a new row, `was`/`now` for an update, or `no canonical change`. The organization and deal tables are up to about 215 characters wide, so present them full-screen or with a smaller font.
 
 The two flags combine: `demo --step --verbose`.
 

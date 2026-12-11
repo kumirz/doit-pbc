@@ -309,8 +309,19 @@ func TestCanonicalRowsListsEveryCanonicalTable(t *testing.T) {
 		"identity_keys domain=acme.com org_1": "org_1",
 		"lifecycle_state org_1":               "CUSTOMER",
 	}
-	if rec := rows[0]; rec.Table != "canonical_record" || rec.Cols["name"] != "Acme Inc" || rec.Cols["entity"] != "ORGANIZATION" {
-		t.Errorf("canonical_record should expose each field as its own column, got %+v", rec)
+	if rec := rows[0]; rec.Table != "canonical_record" || rec.Cols["name"] != "Acme Inc" || rec.Cols["entity_type"] != "ORGANIZATION" || rec.Cols["canonical_id"] != "org_1" {
+		t.Errorf("canonical_record should expose its real columns and each field as its own column, got %+v", rec)
+	}
+	wantOrder := map[string][]string{
+		"canonical_record": {"canonical_id", "entity_type", "name"},
+		"lifecycle_state":  {"canonical_id", "stage", "marketing_stage", "deals"},
+		"identity_xref":    {"system", "object_type", "external_id", "canonical_id", "entity_type"},
+		"identity_keys":    {"key_type", "key_value", "canonical_id"},
+	}
+	for _, r := range rows {
+		if w := wantOrder[r.Table]; strings.Join(r.Order, ",") != strings.Join(w, ",") {
+			t.Errorf("%s columns in order = %v, want %v", r.Table, r.Order, w)
+		}
 	}
 	for k, sub := range want {
 		if v, ok := got[k]; !ok || !strings.Contains(v, sub) {
