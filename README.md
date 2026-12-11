@@ -2,9 +2,21 @@
 
 The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it, in Go 1.24 with no C compiler needed (pure-Go SQLite). It builds the Organization and Deal part of the design; what it leaves out is listed under *Cut for time* below.
 
+## Layout
+
+| Path | What |
+|---|---|
+| [`DESIGN.md`](DESIGN.md) | Part A, the design |
+| [`docs/`](docs) | The [demo walkthrough](docs/demo-walkthrough.md) and DESIGN's diagrams |
+| [`code/`](code) | The Go module (`go.mod`): every package, test, schema and fixture |
+| `Dockerfile`, `compose.yml` | Build and run the slice without Go installed |
+
 ## Run it
 
+The Go commands run from `code/`:
+
 ```sh
+cd code
 go test ./...                       # every package, about 3 seconds
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
@@ -12,12 +24,12 @@ go run ./cmd/pbc events             # the published event feed, one JSON envelop
 go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
 ```
 
-`demo` writes `./pbc.db` (replaced on each run); `--db` picks another file.
+`demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file.
 
 Or without Go installed, with Docker (a 21 MB static image; the database lives on a volume):
 
 ```sh
-docker compose up                         # the demo
+docker compose up                         # the demo, from the repo root
 docker compose run --rm pbc history acme.com   # likewise events, parked
 docker compose run --rm test              # every test
 ```
@@ -26,15 +38,15 @@ docker compose run --rm test              # every test
 
 | # | Requirement | Where |
 |---|---|---|
-| 1 | Two adapters behind one interface, with realistic fakes and failures | `ports/` (`Source`, `Writer`). `adapters/salesforce`: CDC events → canonical, with GAP re-reads, multi-record fan-out and the AccountId re-read; a fake org with Salesforce error codes (`REQUEST_LIMIT_EXCEEDED` is a 403). `adapters/hubspot`: webhooks → canonical, and a fake CRM v3 API over real HTTP that answers 429 with `Retry-After`, 5xx, and slow responses that time out. |
-| 2 | Canonical schema as code; the core sees canonical types only | `schema/canonical/v1/*.schema.json` (JSON Schema 2020-12), mirrored by `canonical/`. `vocab_test.go` fails if a vendor term appears in `canonical`, `core`, `store`, `schema` or `ports`; `core/imports_test.go` fails if the core imports an adapter. Mapping tests in `adapters/*/translate_test.go` cover the lossy (Industry → sector, ten stages → six), the ambiguous (HubSpot `other` is ignored) and the unknown (a custom HubSpot stage parks as `PARKED_UNMAPPED_VALUE`). |
-| 3 | Closed-won, end to end | `e2e/closed_won_test.go` and `pbc demo`: Opportunity Closed Won in Salesforce → `pbc.DealWon` and `pbc.CustomerLifecycleChanged` (one `trace_id`) → HubSpot company `lifecyclestage=customer`. |
-| 4 | Identity matching | `core/identity.go`: cross-reference first, then normalized domain (free-mail never matches). Two candidates, or one already linked to a different record in the same system, park as `PARKED_AMBIGUOUS_MATCH` and publish `pbc.IdentityConflictDetected`. Nothing is merged on a guess. |
+| 1 | Two adapters behind one interface, with realistic fakes and failures | `code/ports/` (`Source`, `Writer`). `code/adapters/salesforce`: CDC events → canonical, with GAP re-reads, multi-record fan-out and the AccountId re-read; a fake org with Salesforce error codes (`REQUEST_LIMIT_EXCEEDED` is a 403). `code/adapters/hubspot`: webhooks → canonical, and a fake CRM v3 API over real HTTP that answers 429 with `Retry-After`, 5xx, and slow responses that time out. |
+| 2 | Canonical schema as code; the core sees canonical types only | `code/schema/canonical/v1/*.schema.json` (JSON Schema 2020-12), mirrored by `code/canonical/`. `code/vocab_test.go` fails if a vendor term appears in `canonical`, `core`, `store`, `schema` or `ports`; `code/core/imports_test.go` fails if the core imports an adapter. Mapping tests in `code/adapters/*/translate_test.go` cover the lossy (Industry → sector, ten stages → six), the ambiguous (HubSpot `other` is ignored) and the unknown (a custom HubSpot stage parks as `PARKED_UNMAPPED_VALUE`). |
+| 3 | Closed-won, end to end | `code/e2e/closed_won_test.go` and `pbc demo`: Opportunity Closed Won in Salesforce → `pbc.DealWon` and `pbc.CustomerLifecycleChanged` (one `trace_id`) → HubSpot company `lifecyclestage=customer`. |
+| 4 | Identity matching | `code/core/identity.go`: cross-reference first, then normalized domain (free-mail never matches). Two candidates, or one already linked to a different record in the same system, park as `PARKED_AMBIGUOUS_MATCH` and publish `pbc.IdentityConflictDetected`. Nothing is merged on a guess. |
 | 5 | Idempotency | Inbox UNIQUE on `(source, source_event_id)`; an effect check (`SKIPPED_NO_CHANGE`); writes keyed on the canonical ID stored in each vendor. |
-| 6 | Tests | Happy path `TestE2EClosedWonHappyPath`; duplicate `TestE2EDuplicateCDCDelivery`; conflict `TestE2EConflictNameReasserted`; vendor failure with retry `TestE2E429ThenRetry` and `TestTimeoutAfterApplyDoesNotDuplicate`; plus `core/` unit tests for staleness, echoes, parking and dead letters. |
+| 6 | Tests | Happy path `TestE2EClosedWonHappyPath`; duplicate `TestE2EDuplicateCDCDelivery`; conflict `TestE2EConflictNameReasserted`; vendor failure with retry `TestE2E429ThenRetry` and `TestTimeoutAfterApplyDoesNotDuplicate`; plus `code/core/` unit tests for staleness, echoes, parking and dead letters. |
 | 7 | Observability | `audit_log`: one row per decision with a human reason, read by `pbc history`; `pbc parked` lists what needs a person, with the reason; one structured `slog` line per decision. |
 
-**Stubbed.** Both vendors are in-process fakes. The CDC stream is replayed from recorded events in `fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
+**Stubbed.** Both vendors are in-process fakes. The CDC stream is replayed from recorded events in `code/fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
 
 **Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (each is parked as `PARKED_UNSUPPORTED` or `PARKED_UNTRANSLATABLE` for a person, and the stream carries on); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
 

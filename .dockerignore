@@ -1,8 +1,10 @@
 .git
 .claude
 .superpowers
-*.db
-*.db-wal
-*.db-shm
+**/*.db
+**/*.db-wal
+**/*.db-shm
 Dockerfile
 compose.yml
+docs
+*.md
