@@ -11,7 +11,7 @@ import (
 func TestDemoRunsAndExplains(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "pbc.db")
 	var out bytes.Buffer
-	if code := run([]string{"demo", "--db", db}, &out); code != 0 {
+	if code := run([]string{"demo", "--db", db}, nil, &out); code != 0 {
 		t.Fatalf("demo exited %d:\n%s", code, out.String())
 	}
 	for _, want := range []string{"customer", "RETRY_SCHEDULED", "DUPLICATE", "REJECTED_NOT_OWNER", "SKIPPED_ECHO", "LIFECYCLE_CHANGED"} {
@@ -21,12 +21,12 @@ func TestDemoRunsAndExplains(t *testing.T) {
 	}
 
 	out.Reset()
-	if code := run([]string{"history", "acme.com", "--db", db}, &out); code != 0 || !strings.Contains(out.String(), "DEAL_WON") {
+	if code := run([]string{"history", "acme.com", "--db", db}, nil, &out); code != 0 || !strings.Contains(out.String(), "DEAL_WON") {
 		t.Fatalf("history exited %d, want DEAL_WON in:\n%s", code, out.String())
 	}
 
 	out.Reset()
-	if code := run([]string{"events", "--db", db}, &out); code != 0 {
+	if code := run([]string{"events", "--db", db}, nil, &out); code != 0 {
 		t.Fatalf("events exited %d:\n%s", code, out.String())
 	}
 	var last map[string]any
@@ -38,10 +38,10 @@ func TestDemoRunsAndExplains(t *testing.T) {
 
 func TestUnknownCommandIsUsageError(t *testing.T) {
 	var out bytes.Buffer
-	if code := run([]string{"frobnicate"}, &out); code != 2 || !strings.Contains(out.String(), "usage") {
+	if code := run([]string{"frobnicate"}, nil, &out); code != 2 || !strings.Contains(out.String(), "usage") {
 		t.Fatalf("exit %d, output %q; want 2 and usage", code, out.String())
 	}
-	if code := run([]string{"history", "nobody.example", "--db", filepath.Join(t.TempDir(), "x.db")}, &out); code != 1 {
+	if code := run([]string{"history", "nobody.example", "--db", filepath.Join(t.TempDir(), "x.db")}, nil, &out); code != 1 {
 		t.Fatalf("history of an unknown domain exited %d, want 1", code)
 	}
 }
@@ -49,18 +49,18 @@ func TestUnknownCommandIsUsageError(t *testing.T) {
 func TestParkedListsWhatNeedsAPerson(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "pbc.db")
 	var out bytes.Buffer
-	if code := run([]string{"demo", "--db", db}, &out); code != 0 {
+	if code := run([]string{"demo", "--db", db}, nil, &out); code != 0 {
 		t.Fatalf("demo exited %d", code)
 	}
 	out.Reset()
-	if code := run([]string{"parked", "--db", db}, &out); code != 0 || !strings.Contains(out.String(), "nothing parked") {
+	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 || !strings.Contains(out.String(), "nothing parked") {
 		t.Fatalf("after a clean demo, parked exited %d with:\n%s", code, out.String())
 	}
 	if err := parkUnknownDeal(db); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code := run([]string{"parked", "--db", db}, &out); code != 0 || !strings.Contains(out.String(), "PARKED_MISSING_PARENT") || !strings.Contains(out.String(), "not known yet") {
+	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 || !strings.Contains(out.String(), "PARKED_MISSING_PARENT") || !strings.Contains(out.String(), "not known yet") {
 		t.Fatalf("parked exited %d, want the missing-parent deal with its reason:\n%s", code, out.String())
 	}
 }

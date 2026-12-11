@@ -1,12 +1,14 @@
 // Command pbc runs the Customer Identity & Lifecycle slice.
 //
-//	pbc demo    [--db pbc.db]                 replay the closed-won story against fake vendors
+//	pbc demo    [--db pbc.db] [--step]        replay the closed-won story against fake vendors;
+//	                                          --step waits for Enter before each step
 //	pbc history <org-id|domain> [--db pbc.db] why a record is the way it is
 //	pbc events  [--db pbc.db]                 the published event feed, one JSON envelope per line
 //	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered writes
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,15 +30,16 @@ import (
 )
 
 const usage = `usage:
-  pbc demo    [--db pbc.db]
+  pbc demo    [--db pbc.db] [--step]
   pbc history <org-id|domain> [--db pbc.db]
   pbc events  [--db pbc.db]
   pbc parked  [--db pbc.db]
 `
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout)) }
+func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout)) }
 
-func run(args []string, out io.Writer) int {
+// run executes one command. in is read only by demo --step; nil means no input.
+func run(args []string, in io.Reader, out io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(out, usage)
 		return 2
@@ -53,6 +56,7 @@ func run(args []string, out io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(out)
 	db := fs.String("db", "pbc.db", "SQLite database file")
+	step := fs.Bool("step", false, "demo: wait for Enter before each step, to present it one at a time")
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
@@ -60,7 +64,11 @@ func run(args []string, out io.Writer) int {
 	var err error
 	switch cmd {
 	case "demo":
-		err = demo(ctx, *db, out)
+		var pause io.Reader
+		if *step {
+			pause = in
+		}
+		err = demo(ctx, *db, pause, out)
 	case "history":
 		err = history(ctx, *db, target, out)
 	case "events":
@@ -140,14 +148,31 @@ func parked(ctx context.Context, db string, out io.Writer) error {
 	return nil
 }
 
-// narrator prints numbered steps and the outcome of every change.
+// narrator prints numbered steps and the outcome of every change. With
+// pause set (demo --step) it waits for Enter before each step.
 type narrator struct {
-	out  io.Writer
-	step int
-	a    *app.App
+	out   io.Writer
+	step  int
+	a     *app.App
+	pause *bufio.Reader
+}
+
+// wait shows a prompt naming what comes next and blocks until Enter. When
+// input ends (EOF, or no terminal attached) it stops pausing and the demo
+// runs to the end rather than hanging.
+func (n *narrator) wait(next string) {
+	if n.pause == nil {
+		return
+	}
+	fmt.Fprintf(n.out, "\n   Press Enter for %s ", next)
+	if _, err := n.pause.ReadString('\n'); err != nil {
+		n.pause = nil
+		fmt.Fprintln(n.out)
+	}
 }
 
 func (n *narrator) say(format string, args ...any) {
+	n.wait(fmt.Sprintf("step %d", n.step+1))
 	n.step++
 	fmt.Fprintf(n.out, "\n%d. %s\n", n.step, fmt.Sprintf(format, args...))
 }
@@ -209,7 +234,9 @@ const (
 	acmeCompany = "9001"
 )
 
-func demo(ctx context.Context, db string, out io.Writer) error {
+// demo replays the closed-won story. A non-nil pause makes it wait for a
+// line from pause before each step and before the history.
+func demo(ctx context.Context, db string, pause io.Reader, out io.Writer) error {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Remove(db + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -222,6 +249,9 @@ func demo(ctx context.Context, db string, out io.Writer) error {
 	}
 	defer a.Close()
 	n := &narrator{out: out, a: a}
+	if pause != nil {
+		n.pause = bufio.NewReader(pause)
+	}
 
 	a.SF.Put("Account", acmeAccount, map[string]any{"Name": "Acme Inc", "Website": "https://www.acme.com/en", "Industry": "Technology"})
 	a.SF.Put("Opportunity", acmeOpp, map[string]any{"AccountId": acmeAccount, "Name": "Acme - Platform 2027", "StageName": "Prospecting",
@@ -298,6 +328,7 @@ func demo(ctx context.Context, db string, out io.Writer) error {
 		return err
 	}
 
+	n.wait("the history")
 	id, _, err := a.Store.Resolve(ctx, "acme.com")
 	if err != nil {
 		return err

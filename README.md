@@ -22,12 +22,13 @@ cd code
 go test ./...                       # every package, about 3 seconds
 go test -v ./e2e                    # the closed-won end-to-end suite, test by test
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
+go run ./cmd/pbc demo --step        # the same, waiting for Enter before each step: for presenting it live
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
 go run ./cmd/pbc events             # the published event feed, one JSON envelope per line
 go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
 ```
 
-`demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file.
+`demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file. With `--step` it stops before each of the seven steps and before the closing history; if input ends, it runs on to the end.
 
 **With Docker only**, from the repo root, line for line the same:
 
@@ -35,6 +36,7 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 docker compose run --rm test                         # go test ./...
 docker compose run --rm test go test -v ./e2e        # go test -v ./e2e
 docker compose run --rm pbc demo                     # go run ./cmd/pbc demo  (docker compose up does the same)
+docker compose run --rm pbc demo --step              # go run ./cmd/pbc demo --step
 docker compose run --rm pbc history acme.com         # go run ./cmd/pbc history acme.com
 docker compose run --rm pbc events                   # go run ./cmd/pbc events
 docker compose run --rm pbc parked                   # go run ./cmd/pbc parked
