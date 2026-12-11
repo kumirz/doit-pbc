@@ -61,7 +61,7 @@ docker compose run --rm -T pbc demo --verbose --width 0 | less -S   # go run ./c
 
 Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `REJECTED_NOT_OWNER`, `SKIPPED_ECHO`) comes out as it does.
 
-## What is built (the brief's Part B)
+## What is built
 
 | # | Requirement | Where |
 |---|---|---|
