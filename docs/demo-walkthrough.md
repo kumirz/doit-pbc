@@ -1,13 +1,13 @@
 # Demo walkthrough: what runs underneath `pbc demo`
 
-`go run ./cmd/pbc demo`, run from `code/`, replays two stories against fake Salesforce and HubSpot in eleven
-numbered steps: Acme's road to a closed-won customer (steps 1 to 7), then Globex, which Marketing creates in HubSpot before Sales has an Account (steps 8 to 11); add `--step` to have it wait for Enter before each one, and `--verbose` to print each vendor event, the adapter's translation steps, and every row it created or updated, in the canonical tables and in the sync bookkeeping (inbox, outbox, field state, audit log). Each step is **one vendor change** travelling through the same pipeline. This page
-follows each one: where it went, what every stage decided, and which rows it left in SQLite.
+Run `go run ./cmd/pbc` demo from `code/` to replay two scenarios across fake Salesforce and HubSpot in 11 steps: 
+- **Acme's** journey to becoming a customer (steps 1–7), and
+- **Globex**, created by Marketing before Sales (steps 8–11).
 
-It was written from a fresh run and from reading the code each step runs; the line references were last
-checked against commit `d103a6e` (branch `main`). Ids, trace ids and timestamps change on every run.
+Use `--step` to pause before each step or `--verbose` to see vendor events, adapter processing, and database changes. Each step represents one vendor change going through the same pipeline.
 
-- [Reading `demo --verbose`](#reading-demo---verbose)
+This walkthrough explains how each change is processed, what decisions each stage makes, and what gets stored in SQLite.
+
 - [The pipeline every step goes through](#the-pipeline-every-step-goes-through)
 - [Where each step stopped](#where-each-step-stopped)
 - [Step 1: Account created](#step-1-account-created)
@@ -26,39 +26,6 @@ Each step has a **swimlane**: who talked to whom, in order. The lanes are Salesf
 the core, SQLite, the dispatcher and HubSpot. **The shaded block is one SQLite transaction:** nothing
 inside it reaches a vendor until it commits. What each step did at every stage of the pipeline is in
 [Where each step stopped](#where-each-step-stopped) and in the step's stage table.
-
-## Reading `demo --verbose`
-
-`go run ./cmd/pbc demo --step --verbose` is the way to present a step and its data together. `--step`
-stops before each step behind a one-line summary (`Press Enter for step 4: The deal is Closed Won, so
-the Organization becomes a CUSTOMER; HubSpot answers 429 once`). `--verbose` prints, for every change
-the step feeds in:
-
-| Part | What it shows |
-| --- | --- |
-| `vendor event (…)` | The Salesforce CDC event or HubSpot webhook exactly as it arrives, before the adapter sees it. |
-| `adapter translation (…)` | One line per mapping: the vendor value, `→`, the canonical value, and why. Re-reads show here too (`event has no AccountId → re-read Opportunity …`), and so do values left out (`canonical_id … → (ignored)`). |
-| outcome line | `salesforce Opportunity 006Hs00000AcmeQ1AAC → APPLIED`: what the core decided for the whole change. |
-| `canonical database:` | The rows the change wrote to `canonical_record` (one table per entity type, JSON fields spread into columns), `lifecycle_state`, `identity_xref` and `identity_keys`, or `no canonical change`. |
-| `sync bookkeeping:` | The rows it wrote to `inbox`, `outbox (EVENT)`, `outbox (VENDOR_WRITE)`, `field_state`, `audit_log` and `identity_conflicts`. |
-| `dispatcher: …` | After a dispatcher run: the writes still pending and what the fake HubSpot company now holds, then a `sync bookkeeping:` part with the outbox, `field_state` and audit rows that run changed. |
-
-How to read the tables:
-
-- **`op`** says what happened to the row: `+` inserted, a `was` row followed by its `now` row for an
-  update, `-` removed. Rows the change did not touch are not printed.
-- **Columns are the real SQLite columns**, so a table can be checked with `sqlite3 pbc.db`. JSON
-  columns are spread out: `canonical_record.fields` becomes one column per field, an event's `data`
-  becomes `data.<key>`, a vendor write's fields `fields.<field>`, an audit entry's detail
-  `detail.<key>`. `field_state.written_hash` shows the first 8 characters of each hash, newest first.
-- **Timestamps show what this change did:** an inserted row shows `created_at`, an updated row
-  `updated_at`, and a column no row uses is dropped. `updated_at` moves only when content changes,
-  which is why a rejected edit or an echo leaves the canonical tables alone.
-- **Values over 32 characters are cut** with `…` in the middle. `org_…` and `deal_…` ids are 30 or 31
-  characters, so they always print whole and can be followed from table to table.
-- **Tables wrap to the terminal.** A table wider than the window continues in a table titled
-  `(continued)` that repeats `op` and the key column. `--width N` wraps at N columns and `--width 0`
-  never wraps (for `| less -S`).
 
 ## The pipeline every step goes through
 
@@ -99,7 +66,6 @@ the writes only after that commit ([`core/dispatcher.go:50-66`](../code/core/dis
 
 ● did work, **◆** the step's deciding moment, ○ passed with nothing to do, · not reached.
 
----
 
 ## Step 1: Account created
 
@@ -141,28 +107,6 @@ sequenceDiagram
 | Dispatcher | Nothing is queued, so the demo does not run the dispatcher after this step. | |
 | HubSpot | Untouched: company 9001 still says Acme, salesqualifiedlead. | |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 1 row, `APPLIED` |
-| `identity_xref` | salesforce Account → org |
-| `identity_keys` | domain acme.com → org |
-| `canonical_record` | the organization, with 5 field states |
-| `lifecycle_state` | 1 row, stage empty |
-| `audit_log` | `CREATED`, then 5 `APPLIED` |
-| `outbox` | 1 `EVENT` (`pbc.OrganizationIdentified`), no write |
-
-> **Say it like this:** Salesforce is first, so the PBC creates Acme under its own id. HubSpot hears
-> nothing yet, because the PBC only pushes to a HubSpot record it has linked.
-
-**In `demo --verbose`:** the translation lists every mapped field (`Website "https://www.acme.com/en" →
-primaryDomain acme.com`, `NumberOfEmployees 120 → employeeBand B51_200`, …). Under `canonical
-database` all four tables have one `+` row showing only `created_at`. Under `sync bookkeeping` you
-see the `inbox` row (`ORGANIZATION_OBSERVED`, `APPLIED`), one `pbc.OrganizationIdentified` event, five
-`field_state` rows with Salesforce as their source, and six `audit_log` rows.
-
----
 
 ## Step 2: HubSpot links
 
@@ -208,29 +152,6 @@ sequenceDiagram
 | Dispatcher | `POST …/companies/batch/update` for id 9001, stamping `canonical_id`. On 200 it stores a hash of each value written, for echo detection. | [`adapters/hubspot/writer.go:57-65`](../code/adapters/hubspot/writer.go#L57-L65), [`core/dispatcher.go:99-126`](../code/core/dispatcher.go#L99-L126) |
 | HubSpot | Name back to Acme Inc. The stage was already salesqualifiedlead, so only name and canonical_id change, and only those queue webhooks. | [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 1 row, `APPLIED` |
-| `identity_xref` | hubspot company 9001 → org |
-| `audit_log` | `LINKED`, `APPLIED`, `REJECTED_NOT_OWNER`, `REASSERT_QUEUED`, `SKIPPED_NO_CHANGE`, `LIFECYCLE_CHANGED`, `WRITE_QUEUED`, then `DELIVERED` |
-| `outbox` | 2 `EVENT` rows, 1 `VENDOR_WRITE` delivered on attempt 1 |
-| `field_state` | `marketingStage`, plus hashes of name and lifecycleStage as written |
-
-> **Say it like this:** HubSpot's company joins Acme by domain. Marketing's spelling loses, because
-> Salesforce owns the name, but Marketing's stage counts: it qualifies Acme.
-
-**In `demo --verbose`:** the translation shows the creation webhook carrying no properties
-(`subscriptionType company.creation → re-read company 9001`), then `lifecyclestage "salesqualifiedlead" →
-marketingStage SALES_QUALIFIED`. Under `canonical database`, `identity_xref` gains `+ hubspot company 9001`
-and no new `canonical_record` appears: the organization's row goes from `was` to `now` with
-`lifecycleStage` and `marketingStage` set to `SALES_QUALIFIED`, and its name stays `Acme Inc`. In the
-bookkeeping, `audit_log` has the `LINKED`, `REJECTED_NOT_OWNER` and `REASSERT_QUEUED` rows, and after
-the dispatcher line the write goes from `PENDING` to `DELIVERED` and `field_state` records the hashes
-of the values written.
-
----
 
 ## Step 3: Deal opens
 
@@ -273,27 +194,6 @@ sequenceDiagram
 | Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
 | HubSpot | lifecyclestage becomes `opportunity`. | [`adapters/hubspot/translate.go:23-24`](../code/adapters/hubspot/translate.go#L23-L24) |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 1 row, `APPLIED` |
-| `identity_xref` | salesforce Opportunity → deal |
-| `canonical_record` | the deal, with 5 field states |
-| `lifecycle_state` | deal `OPEN`; stage `ACTIVE_DEAL` |
-| `audit_log` | `CREATED` and 5 `APPLIED` on the deal; `LIFECYCLE_CHANGED`, `WRITE_QUEUED` and `DELIVERED` on the org |
-| `outbox` | 1 `EVENT`, 1 `VENDOR_WRITE` delivered |
-
-> **Say it like this:** The deal is Salesforce's, so the PBC records it. Its effect on the customer is
-> derived: an open deal means `ACTIVE_DEAL`, and HubSpot is told.
-
-**In `demo --verbose`:** the translation maps `StageName "Prospecting" → stage DISCOVERY` and
-`IsClosed false, IsWon false → outcome OPEN`, and links the deal through `AccountId`. A new
-`canonical_record (DEAL)` table appears with one `+` row, and the organization's row moves
-`lifecycleStage` from `SALES_QUALIFIED` to `ACTIVE_DEAL`. `lifecycle_state.deals` gains the deal as
-`OPEN`.
-
----
 
 ## Step 4: Closed Won and a 429
 
@@ -343,27 +243,6 @@ sequenceDiagram
 | **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:114-115`](../code/adapters/hubspot/writer.go#L114-L115), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:85-92`](../code/core/dispatcher.go#L85-L92), [`cmd/pbc/main.go:699-703`](../code/cmd/pbc/main.go#L699-L703) |
 | HubSpot | lifecyclestage becomes `customer`. | |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 1 row, `APPLIED` |
-| `field_state` | 3 deal fields |
-| `lifecycle_state` | deal `WON`; stage `CUSTOMER` |
-| `audit_log` | 3 `APPLIED` on the deal; `LIFECYCLE_CHANGED`, `WRITE_QUEUED`, `RETRY_SCHEDULED`, `DELIVERED` on the org |
-| `outbox` | 2 `EVENT` rows (`pbc.DealWon`, `pbc.CustomerLifecycleChanged`), 1 `VENDOR_WRITE` delivered on attempt 2 |
-
-> **Say it like this:** Closed Won is the moment Acme becomes a customer. The PBC decided and committed
-> that before HubSpot pushed back, so the 429 delays the delivery but cannot lose it.
-
-**In `demo --verbose`:** the translation starts with `event has no AccountId → re-read Opportunity`.
-Every change shows as `was`/`now`: the deal's `stage`, `outcome` and `closedOn`, the organization's
-`lifecycleStage` `ACTIVE_DEAL → CUSTOMER`, and `lifecycle_state.deals` `OPEN → WON`. `outbox (EVENT)`
-gets two `+` rows, `pbc.DealWon` and `pbc.CustomerLifecycleChanged`, with the same `trace_id`. The first
-dispatcher run leaves the write `PENDING` with `attempts 1` and `last_error hubspot 429: …`; after the
-wait, the second shows it `DELIVERED` on attempt 2.
-
----
 
 ## Step 5: Redelivery
 
@@ -400,25 +279,6 @@ sequenceDiagram
 | Commit | Only one audit row, on the deal: "this delivery was already processed". | [`core/processor.go:98`](../code/core/processor.go#L98) |
 | Dispatcher, HubSpot | Nothing queued; untouched. | |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | no new row: the key already exists |
-| `audit_log` | 1 `DUPLICATE` row, on the deal |
-| `outbox` | nothing: no second `pbc.DealWon`, no write |
-
-`pbc history acme.com` does not show the `DUPLICATE` row: it is filed under the deal's id, not the
-organization's.
-
-> **Say it like this:** Salesforce may deliver the same event twice. The inbox key makes the second one
-> a no-op: no second DealWon and no second write.
-
-**In `demo --verbose`:** the translation is identical to step 4's, re-read included, and ends at
-the same `sourceEventId`. The parts then say it all: `canonical database: no canonical change`, and the
-only bookkeeping row is one `+` in `audit_log`. There is no `inbox` row, because the key already exists.
-
----
 
 ## Step 6: Rename rejected
 
@@ -461,25 +321,6 @@ sequenceDiagram
 | Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
 | HubSpot | Name back to Acme Inc. That change queues a webhook too. | [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
 
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 1 row, `REJECTED_NOT_OWNER` |
-| `audit_log` | `REJECTED_NOT_OWNER`, `REASSERT_QUEUED`, `WRITE_QUEUED`, `DELIVERED` |
-| `outbox` | 1 `VENDOR_WRITE`, no event |
-| `canonical_record` | unchanged |
-
-> **Say it like this:** Marketing cannot rename the customer in HubSpot, because Salesforce owns the
-> name. The PBC puts it back, and the audit trail says why.
-
-**In `demo --verbose`:** the translation is one line, `name "ACME!!" → name "ACME!!"`: the adapter
-passes the edit on, and rejecting it is the core's decision. `canonical database: no canonical
-change`. The bookkeeping shows the `inbox` row, the `audit_log` rows `REJECTED_NOT_OWNER`,
-`REASSERT_QUEUED` and `WRITE_QUEUED`, and a `+` write with `fields.name Acme Inc` that the dispatcher
-then marks `DELIVERED`.
-
----
 
 ## Step 7: Echoes dropped
 
@@ -522,23 +363,6 @@ sequenceDiagram
 | Lifecycle | Echoes stop before it. The canonical_id change passes through with nothing to derive. | |
 | Commit | Audit rows only. With no write queued, HubSpot has nothing to send back: the loop ends. | |
 | Dispatcher, HubSpot | Nothing due; unchanged at Acme Inc, customer. | |
-
-**Rows it leaves in SQLite**
-
-| Table | What |
-| --- | --- |
-| `inbox` | 5 rows: 4 `SKIPPED_ECHO`, 1 `SKIPPED_NO_CHANGE` |
-| `audit_log` | 4 `SKIPPED_ECHO` |
-| `outbox` | nothing |
-
-> **Say it like this:** Every write the PBC makes comes back as a webhook. It recognises its own values
-> and drops them, so the two systems never ping-pong.
-
-**In `demo --verbose`:** five changes, each with its own webhook, translation and outcome. Each
-echo prints `canonical database: no canonical change` and just an `inbox` row and one `SKIPPED_ECHO`
-audit row; the `canonical_id` change translates to `(ignored)` and leaves only its `inbox` row. The
-closing dispatcher line has no table under it: nothing was queued, so the loop ends here.
-
 ---
 
 ## Steps 8 to 11: HubSpot first, then Salesforce owns it
@@ -558,29 +382,6 @@ The story runs on a second company, Globex (globex.com, HubSpot company 9002, Sa
 | 10. Salesforce takes over | Sales creates the Account Globex Corporation with website globex.com. It is `LINKED` on the domain to the organization from step 8, not a second one. Salesforce is the owner and the name it replaces came from HubSpot, so its value is applied even if the provisional one were newer. The name is written to HubSpot, together with the canonical id. | [`cmd/pbc/main.go:775-783`](../code/cmd/pbc/main.go#L775-L783), [`core/identity.go:41`](../code/core/identity.go#L41), [`core/ownership.go:119-122`](../code/core/ownership.go#L119-L122) |
 | 11. Rename rejected | The marketer renames it Globex!!. Salesforce now has a record, so the edit is `REJECTED_NOT_OWNER` and Salesforce's name is restored in HubSpot, exactly as step 6 did for Acme. | [`cmd/pbc/main.go:785-787`](../code/cmd/pbc/main.go#L785-L787), [`core/ownership.go:133-138`](../code/core/ownership.go#L133-L138) |
 
-**Rows they leave in SQLite**
-
-| Table | What |
-| --- | --- |
-| `canonical_record`, `lifecycle_state`, `identity_keys` | One Globex organization, at PROSPECT, keyed by globex.com |
-| `identity_xref` | Company 9002 (step 8), then Account `001Hs000034GlobAAA` (step 10), both on the same organization |
-| `field_state` | name: source hubspot after steps 8 and 9, salesforce after step 10 |
-| `audit_log` | Two `provisional: owner has no record` names, `LINKED`, the Salesforce name, then `REJECTED_NOT_OWNER` and `REASSERT_QUEUED` |
-| `outbox` | Writes to HubSpot only: the stage (step 8), Salesforce's name (step 10), the restore (step 11) |
-
-> **Say it like this:** Ownership waits for the owner. A company Marketing creates first is theirs to
-> name until Sales creates the Account; from then on Salesforce's name wins everywhere.
-
-**In `demo --verbose`:** step 8 shows the re-read company and a new row in each of the four canonical
-tables; its
-`audit_log` table carries the two provisional reasons (trimmed in the middle, as long values are).
-Step 9 changes only `canonical_record`'s name. Step 10 adds one `identity_xref` row and updates the
-name; the outbox gets a `pbc.OrganizationIdentified` event for the new link and a write whose
-`fields.name` is Globex Corporation. Step 11 prints
-`canonical database: no canonical change`, like step 6. `pbc history globex.com`, printed at the end,
-tells the whole story in order.
-
----
 
 ## Inspecting the result
 
