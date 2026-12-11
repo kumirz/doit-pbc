@@ -4,8 +4,6 @@
 
 Provides a unified identity for every Organization and Person across connected business systems, while managing their lifecycle progression from initial engagement to becoming a customer. It ensures consistent customer information, clear data ownership, and reliable lifecycle updates **across all integrated systems**.
 
-**What it is not:**
-
 - Not a CRM or marketing tool: Sales and Marketing continue managing records in Salesforce and HubSpot.
 - Not a data repository for everything: Activities, emails, campaigns, notes, tasks, consent, and engagement data remain in their respective systems.
 - Not a billing or product service: Billing, quoting, and product usage are handled by other capabilities.
@@ -19,14 +17,11 @@ Ownership is defined at the field level, not the record level. Each field has an
 | Entity / data | Source of truth | Why |
 | --- | --- | --- |
 | **Organization**: name, domain, industry | Salesforce | Salesforce owns these fields, and the Sales team that curate and own this data. |
-| **Organization**: employee band, country | Salesforce, HubSpot may fill an empty value | Sales rarely maintains them and Marketing's enrichment often has them. Salesforce wins as soon as it has a value. |
 | **Person**: name, title, phone | HubSpot, then Salesforce once a deal is active | Ownership moves to Sales when Sales actively engages. |
 | **Person**: email | Neither system | It’s an identity key, used to match; collisions go to manual review. |
 | **Deal** | Salesforce | Mirrored one-way to HubSpot. |
 | **Lifecycle stage** | PBC | Computed from marketing and sales signals; vendor edits rejected. |
 | **Consent** | HubSpot | Not synced, stays within marketing tool |
-
-### Resolving conflicting edits
 
 Every incoming change is checked field by field:
 
@@ -57,7 +52,7 @@ The PBC defines a vendor-neutral vocabulary shared by Sales and Marketing.
 | Term | Problem | Agreed definition |
 | --- | --- | --- |
 | **Lead** | **Sales** means a person without an Account. **Marketing** means anyone who fills a form. | Retired as a shared business term. Use Person at an early lifecycle stage. |
-| **Customer** | **Sales**: signed contract. **Marketing:** any purchase or trial upgrade. | Customer means signed contract. Marketing's broader concept is Buyer: a fact recorded on the same record (an Agreement, §8.2), not a lifecycle stage and not a separate record. RevOps decides (§3.4). |
+| **Customer** | **Sales**: signed contract. **Marketing:** any purchase or trial upgrade. | Customer means signed contract. Marketing's broader concept is Buyer. It is a lifecycle state of an existing record, not a separate record. |
 | **Qualified** | **Sales:** accepted by Sales. **Marketing:** crossed a scoring threshold. | Always say Marketing-qualified or Sales-qualified. |
 | **Account / Contact / Opportunity** | Salesforce object names. | Use Organization / Person / Deal. |
 
@@ -92,7 +87,7 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 | --- | --- | --- |
 | **Account** | Organization | Website becomes primaryDomain; Industry maps to neutral sectors. |
 | **Contact** | Person | Email, name, title, phone, and AccountId mapping. |
-| **Lead** | Person | A Person without an Organization, at an early lifecycle stage. Conversion becomes an identity link, not a new Person. |
+| **Lead** | Deal | Person without an Organization; conversion becomes an identity link. |
 | **Opportunity** | Deal | StageName maps to canonical DealStage; IsWon and IsClosed determine outcome. |
 
 #### HubSpot ↔ Canonical
@@ -103,57 +98,6 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 | **Contact** | Person | Email, name, title, phone, and primary company association. |
 | **Deal** | Deal | Deal name, amount, close date, stage, and outcome mapping. |
 
-People (Contact, Lead) are mapped at the object level only; the working slice covers Organizations and Deals, whose field and value mappings follow. "In" is vendor to canonical, "out" is canonical to vendor.
-
-#### Organization fields
-
-| Canonical | Salesforce Account (in / out) | HubSpot Company (in / out) | Lossy or ambiguous |
-| --- | --- | --- | --- |
-| `name` | `Name` / `Name` | `name` / `name` | None. |
-| `primaryDomain` | `Website` / `Website` (`https://` + domain) | `domain` / `domain` | In: scheme, `www.` and path are dropped. Free-mail and unparseable values never become a domain; they are kept in extensions. Out: the original URL path is not restored. |
-| `industrySector` | `Industry` / not written | `industry` / not written | About 32 Salesforce values and about 150 HubSpot values collapse into 18 sectors; the raw value is kept in extensions. A sector cannot be expanded back to one vendor value, so it is never written out. Unknown values become `OTHER`. |
-| `employeeBand` | `NumberOfEmployees` / `NumberOfEmployees` | `numberofemployees` / not written | In: a headcount becomes a band. Out: a band becomes its lower bound (120 → `B51_200` → 51). |
-| `countryCode` | `BillingCountryCode` / `BillingCountryCode` | not mapped | HubSpot's `country` is free text, not an ISO code, so it has no reliable mapping yet; the fill-if-empty rule for country applies once it does. |
-| `lifecycleStage` | none | `lifecyclestage` (in as a marketing signal) / `lifecyclestage` | See the stage table below. |
-| canonical id | none | `canonical_id` custom property / stamped on every write | Lets a retried create find the record it already made. |
-
-#### Deal fields (Salesforce in; the HubSpot deal mirror is designed, not built)
-
-| Canonical | Salesforce Opportunity (in) | HubSpot Deal (out) | Lossy or ambiguous |
-| --- | --- | --- | --- |
-| `organizationId` | `AccountId`, resolved through the cross-reference | association to the Company | CDC updates usually omit `AccountId`; the adapter re-reads the Opportunity. |
-| `name` | `Name` | `dealname` | None. |
-| `amount` | `Amount` + `CurrencyIsoCode` | `amount` + `deal_currency_code` | Stored as currency + minor units. With multi-currency off, events carry no currency and a configured default is assumed: ambiguous. |
-| `expectedCloseDate` / `closedOn` | `CloseDate` | `closedate` | One Salesforce field means "expected" while open and "actual" once closed; it is split by the record's state. |
-| `stage` | `StageName` | `dealstage` | See below. Pipeline stage ids are per HubSpot portal, so the out mapping is configuration. |
-| `outcome` | `IsClosed` + `IsWon` | the closed-won / closed-lost stage | Derived from flags, never from the stage label, so renamed stages still work. |
-
-#### Value mappings
-
-| Canonical lifecycle stage | HubSpot `lifecyclestage` | Note |
-| --- | --- | --- |
-| `SUBSCRIBER` | `subscriber` | |
-| `PROSPECT` | `lead` | HubSpot's "lead" maps to Prospect. |
-| `MARKETING_QUALIFIED` | `marketingqualifiedlead` | |
-| `SALES_QUALIFIED` | `salesqualifiedlead` | The highest stage HubSpot can set. |
-| `ACTIVE_DEAL` | `opportunity` | Set by the PBC from an open Deal. |
-| `CUSTOMER` | `customer` | Set by the PBC from a won Deal. |
-| `ADVOCATE` | `evangelist` | |
-| `FORMER_CUSTOMER` | `other` (out only) | Lossy: `other` means many things in HubSpot, so in it is ignored rather than guessed. |
-| (none) | a custom stage | Unknown: the change is parked (`PARKED_UNMAPPED_VALUE`) for a person, never guessed. |
-
-| Salesforce `StageName` (default picklist) | Canonical deal stage |
-| --- | --- |
-| Prospecting | `DISCOVERY` |
-| Qualification, Needs Analysis | `QUALIFICATION` |
-| Value Proposition, Id. Decision Makers, Perception Analysis | `SOLUTION` |
-| Proposal/Price Quote | `PROPOSAL` |
-| Negotiation/Review | `NEGOTIATION` |
-| Closed Won, Closed Lost | `CLOSED` (won or lost is the outcome) |
-| any other value | `UNCLASSIFIED`; the label is kept in extensions |
-
-Ten Salesforce stages collapse into six; the original label is always kept, so nothing is lost for a later remap.
-
 ### 3.4 Versioning and change policy
 
 - RevOps owns business vocabulary decisions, with Sales Ops and Marketing Ops reviewing.
@@ -161,17 +105,6 @@ Ten Salesforce stages collapse into six; the original label is always kept, so n
 - The technical lead approves technical changes.
 - Semantic versioning is used for canonical schemas and APIs.
 - Minor changes are additive; consumers must tolerate unknown fields and values.
-- **New enum values** are additive too, which is why every enum has a fallback (`OTHER`, `UNCLASSIFIED`) and consumers must treat an unknown value as that fallback.
-- **Breaking changes** (removing or renaming a field, changing a meaning) need a major version: `/v2` and `schemaVersion: 2.x` run alongside v1, events are published in both versions, and v1 is retired only after every consumer has moved, with at least one quarter's notice.
-- A contract test per consumer runs in CI against the schema, so a breaking change fails a build before it reaches anyone.
-
-### 3.5 Vendor-specific data
-
-A vendor value with no canonical meaning is kept in a namespaced extension area, `extensions.<system>.<key>` (for example `extensions.salesforce.stageLabel` or `extensions.hubspot.industry`). The rules:
-
-- Extensions are optional and carry no guarantee: they can change with the vendor, so consumers must not build on them.
-- The core never makes a decision on an extension value.
-- A value is promoted into the canonical model when a second system, or a second consumer team, needs the same concept. It then gets a vendor-neutral name and enum, goes through the §3.4 change process, and each adapter maps into it.
 
 ## 4. Contracts
 
@@ -211,11 +144,8 @@ GET /v1/organizations/org_01JF8Y2C
       "hubspot": { "originalSource": "ORGANIC_SEARCH" }
     },
     "schemaVersion": "1.0"
-  }
 }
 ```
-
-`extensions` is the namespaced area of §3.5: optional, and not part of the contract.
 
 **API characteristics:**
 
@@ -223,7 +153,7 @@ GET /v1/organizations/org_01JF8Y2C
 - Per-consumer token bucket rate limit at the gateway
 - Request_id for request debugging
 - Trace_id for distributed tracing.
-- Every response wraps canonical data in the same envelope: status, error, request_id, trace_id and data, with schemaVersion inside data.
+- Every request & response includes schemaVersion, sequence, subject, occurredAt, and canonical data.
 
 ### 4.2 Published events
 
@@ -252,12 +182,10 @@ GET /v1/organizations/org_01JF8Y2C
 ```json
 {
   "eventType": "pbc.CustomerLifecycleChanged",
-  "event_id": "01JF8Y9K3V7QJ1WWZKATRF2QS4",
+  "event_id": "req.UHyygOIwAFxLGxspJnVBYg",
   "trace_id": "tu7h7EeJlJT-YKIqUROkMg",
   "schemaVersion": "1.0",
-  "occurredAt": "2026-12-09T10:15:00Z",
   "subject": { "type": "Organization", "id": "org_01JF8Y2C" },
-  "sequence": 5,
   "data": {
     "previousStage": "ACTIVE_DEAL",
     "stage": "CUSTOMER",
@@ -283,15 +211,6 @@ The PBC maintains its own persistence layer. Storage architecture: relational DB
 | `identity_conflicts` | Ambiguous identity matches. |
 | `checkpoints` | CDC replay and reconciliation positions. |
 
-**Dead letters** are not a separate table: an inbox change the PBC cannot process is parked with its reason (`PARKED_UNMAPPED_VALUE`, `PARKED_AMBIGUOUS_MATCH`, …), and a vendor write that runs out of retries is marked `DEAD_LETTERED` in the outbox. Both stay until a person resolves them, and `parked` lists them.
-
-**What it deliberately does not store:**
-
-- Raw vendor payloads. The inbox keeps the translated canonical change; only vendor values with a reason to keep go to extensions (§3.5).
-- Anything §1 lists as out of scope: activities, emails, campaigns, notes, consent and marketing engagement.
-- Personal data beyond the Person fields in §3.2. Email is stored once, as a normalized identity key.
-- Vendor credentials, which live in the secret store of the runtime.
-
 ## 6. Failure and operations
 
 The processing pipeline:
@@ -304,36 +223,13 @@ The processing pipeline:
 | --- | --- |
 | **Idempotency** | Unique inbox event keys and canonical IDs prevent duplicate effects and writes. |
 | **Ordering** | Serial processing per subject; source timestamps settle late arrivals. Use ordered queue. |
-| **HTTP Outbound Retries** | Jittered exponential backoff (15 s doubling to 15 min, full jitter), respecting Retry-After. A retry is safe because a write sets values on a record found by its id or by the canonical_id stamped on it, not because the vendor deduplicates requests: neither API offers an idempotency key here. |
-| **Vendor write retry limit** | Eight attempts, approximately 30 minutes, before dead-lettering. |
+| **HTTP Outbound Retries** | Jittered exponential backoff, respecting Retry-After. Deduplication using idempotency key. |
+| **Event Consume Retry limit** | Eight attempts, approximately 30 minutes, before dead-lettering. |
 | **Rate limits** | Token bucket per vendor, targeting approximately 80% of API limits. |
 | **Partial failure** | Internal decisions commit before vendor API calls. Vendor outages do not roll back canonical state. |
 | **Replay** | Inbox replay by ID or time; Also Salesforce CDC replay within 72 hours. |
 | **Reconciliation** | Nightly modified-since checks on both systems to detect missed changes and drift. |
 | **Ambiguous matching** | Parked for human review; never automatically merge based on guesses. |
-
-### How each vendor behaves, and what the PBC does about it
-
-| Vendor behaviour | Handling |
-| --- | --- |
-| Salesforce limits API calls per rolling 24 hours, per org; exceeding it returns `REQUEST_LIMIT_EXCEEDED` as HTTP **403**, not 429. | Classified as retryable, not as a permission error. The token bucket keeps the PBC's share well below the org's allocation, which other integrations also use. |
-| Salesforce CDC update events carry only the changed fields; GAP events carry none; a very large transaction becomes an overflow event. | The adapter re-reads the record when it needs context (an Opportunity's `AccountId`) or when a GAP event arrives. Overflow is parked for a re-read. |
-| Salesforce CDC keeps events for 72 hours. | Replay from the stored position; anything older is caught by nightly reconciliation. |
-| Our own Salesforce writes come back as CDC events. | Writes carry `Sforce-Call-Options: client=customer-lifecycle-pbc`, which CDC reports in `changeOrigin`. |
-| HubSpot limits requests per 10 seconds (about 100 to 190, depending on tier) and per day, and answers **429** when exceeded. | Retry-After is honoured when sent; batch endpoints write up to 100 records per call. |
-| HubSpot creation webhooks carry ids only; property-change webhooks carry one property. | Creation triggers a re-read of the company; each property change is processed on its own. |
-| HubSpot webhooks for our own writes come back with `sourceId` = our app. | Dropped as echoes (§2). |
-| HubSpot will not move `lifecyclestage` backwards through the API unless it is cleared first. | The PBC only moves stages forward; a stage ahead of the derived one is flagged for a person (§2). |
-
-### What the PBC guarantees, and what it does not
-
-| Guaranteed | Not guaranteed |
-| --- | --- |
-| A vendor change is applied at most once (inbox key), however often it is delivered. | Exactly-once delivery to consumers: events are at-least-once, deduplicated on `event_id`. |
-| A newer value is never overwritten by an older one, per field. | Ordering across subjects: events are ordered per subject only. |
-| Every decision is committed before any vendor call, so a vendor outage delays a write but cannot lose it. | Real-time propagation: a write can wait for retries for about 30 minutes, then needs a person. |
-| Every decision is recorded with its reason. | Changes made while the PBC is down and older than the vendor's replay window: those are found by reconciliation, not by the stream. |
-| Nothing is merged on a guess. | Resolving ambiguous identities or a HubSpot stage set ahead by hand: both wait for a person. |
 
 **Operational monitoring:** Alerts are triggered to operational message channel when:
 
@@ -355,16 +251,10 @@ The processing pipeline:
 | --- | --- | --- |
 | Improve existing point-to-point sync | Lowest cost to build. | No shared vocabulary, field ownership or reusable consumer contracts. |
 | iPaaS (MuleSoft / Workato) | Prebuilt connectors and retries; fastest start. | Rules and ownership scatter across recipes; adding typical per-task SAAS pricing and weaker consumer contracts. |
-| Fine-grained microservices | Independent scaling and deploys. | Identity and lifecycle need one transaction; splitting them introduces distributed consistency problems, such as needing sagas to keep them in step. |
+| Fine-grained microservices | Independent scaling and deploys. | Identity and lifecycle need one transaction; splitting them adds distributed consistency problems such as: Introduces distributed consistency complexity like SAGA pattern. |
 | PBC | Centralized ownership, canonical vocabulary, stable contracts, replaceable vendor integrations, support long term evolutions. | A dedicated service to build, run, staff and govern. |
 
 **Recommended:** Package it as a PBC: one backend service with its own persistence.
-
-**What would change my mind:**
-
-- **No second consumer is coming.** If only these two tools will ever share this data and no team needs it through an API, fixing the existing sync (with the ownership rules from §2) is cheaper.
-- **The company already runs an iPaaS with a team that owns it,** and the canonical model and ownership rules can be enforced there centrally rather than per recipe. Then build the same design on that platform.
-- **Volume or team ownership forces identity and lifecycle apart,** for example if a separate team must own identity for many more systems. Then split along that line and accept the consistency cost.
 
 ## 8. Evolution
 
