@@ -16,8 +16,9 @@ Ownership is defined at the field level, not the record level. Each field has an
 
 | Entity / data | Source of truth | Why |
 | --- | --- | --- |
-| **Organization**: name, domain, industry | Salesforce | Salesforce owns these fields, and the Sales team that curate and own this data. |
-| **Person**: name, title, phone | HubSpot, then Salesforce once a deal is active | Ownership moves to Sales when Sales actively engages. |
+| **Organization**: name, domain, industry | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
+| **Organization**: employee band, country | Salesforce, HubSpot may fill if empty | Sales rarely maintains them, Marketing's enrichment often has them. |
+| **Person**: name, title, phone | HubSpot, then Salesforce once the Lead is converted | Ownership moves to Sales when Sales accepts the person. |
 | **Person**: email | Neither system | It’s an identity key, used to match; collisions go to manual review. |
 | **Deal** | Salesforce | Mirrored one-way to HubSpot. |
 | **Lifecycle stage** | PBC | Computed from marketing and sales signals; vendor edits rejected. |
@@ -28,8 +29,9 @@ Every incoming change is checked field by field:
 1. Stale changes: Older updates are skipped to prevent overwriting newer values.
 2. Echo detection: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
 3. Field ownership: Only the designated source of truth (owner) can update a field; non-owner changes are rejected, and the owner's value is restored.
-4. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value.
-5. Lifecycle updates: Lifecycle stages are calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an identity to Customer. Conflicting later stages are flagged for manual review.
+4. Provisional values: Until the owner has a record of the organization (for example, a company Marketing creates in HubSpot before Sales has an Account), the other system's changes are accepted as provisional. The owner's first value replaces them, and from then on rule 3 applies.
+5. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value, but cannot change it once set.
+6. Lifecycle updates: Lifecycle stages are calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an identity to Customer. Conflicting later stages are flagged for manual review.
 
 All decisions are recorded in the audit trail with a reason, ensuring every change is traceable.
 
@@ -64,12 +66,29 @@ The PBC owns all canonical identifiers. Vendor identifiers exist only in the ide
 
 *Canonical data model*
 
-**Lifecycle stages:**
+**Organization lifecycle stages:**
 
 ```text
 SUBSCRIBER -> PROSPECT -> MARKETING_QUALIFIED -> SALES_QUALIFIED ->
 ACTIVE_DEAL -> CUSTOMER -> ADVOCATE -> FORMER_CUSTOMER
 ```
+
+**Person lifecycle stages:**
+
+```text
+SUBSCRIBER -> PROSPECT -> MARKETING_QUALIFIED -> SALES_QUALIFIED ->
+ACTIVE_DEAL -> CUSTOMER -> ADVOCATE -> FORMER_CUSTOMER
+```
+
+A Person's stage is derived, never copied, and only moves forward. It is the furthest of:
+
+- Marketing's signal from HubSpot, up to `SALES_QUALIFIED`.
+- Salesforce Lead conversion: `SALES_QUALIFIED`. Sales has accepted the person.
+- The Deals they are a contact on: an open Deal makes them `ACTIVE_DEAL`, a won Deal `CUSTOMER`. Other people at a customer Organization keep their own stage.
+
+Salesforce has no stage on a person: its progress is a Lead, a one-way conversion to an Account and Contact, then Opportunities. Converting a Lead does not create a new Person; the Lead and the new Contact become identity links of the same Person, now attached to an Organization. A disqualified Lead is recorded in the audit trail, not as a stage.
+
+*Cut from the working slice: People, Leads and Lead conversion are designed here but not built (README, "Cut for time").*
 
 **Deal stages:**
 
@@ -87,7 +106,7 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 | --- | --- | --- |
 | **Account** | Organization | Website becomes primaryDomain; Industry maps to neutral sectors. |
 | **Contact** | Person | Email, name, title, phone, and AccountId mapping. |
-| **Lead** | Deal | Person without an Organization; conversion becomes an identity link. |
+| **Lead** | Person | A Person without an Organization. Conversion links the Lead and its new Contact to the same Person. |
 | **Opportunity** | Deal | StageName maps to canonical DealStage; IsWon and IsClosed determine outcome. |
 
 #### HubSpot ↔ Canonical
