@@ -18,10 +18,11 @@ Ownership is defined at the field level, not the record level. Each field has an
 | --- | --- | --- |
 | **Organization**: name, domain, industry | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
 | **Organization**: employee band, country | Salesforce, HubSpot may fill if empty | Sales rarely maintains them, Marketing's enrichment often has them. |
-| **Person**: name, title, phone | HubSpot, then Salesforce once the Lead is converted | Ownership moves to Sales when Sales accepts the person. |
+| **Person**: name, title, phone, organization | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
+| **Person**: lifecycle stage | HubSpot | Marketing's view of the person. Empty for people only in Salesforce until a HubSpot contact links to them. |
 | **Person**: email | Neither system | It’s an identity key, used to match; collisions go to manual review. |
 | **Deal** | Salesforce | Mirrored one-way to HubSpot. |
-| **Lifecycle stage** | PBC | Computed from marketing and sales signals; vendor edits rejected. |
+| **Organization**: lifecycle stage | PBC | Computed from marketing and sales signals; vendor edits rejected. |
 | **Consent** | HubSpot | Not synced, stays within marketing tool |
 
 Every incoming change is checked field by field:
@@ -29,9 +30,9 @@ Every incoming change is checked field by field:
 1. Stale changes: Older updates are skipped to prevent overwriting newer values.
 2. Echo detection: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
 3. Field ownership: Only the designated source of truth (owner) can update a field; non-owner changes are rejected, and the owner's value is restored.
-4. Provisional values: Until the owner has a record of the organization (for example, a company Marketing creates in HubSpot before Sales has an Account), the other system's changes are accepted as provisional. The owner's first value replaces them, and from then on rule 3 applies.
+4. Provisional values: Until the owner has a record of the organization or person (for example, a company Marketing creates in HubSpot before Sales has an Account), the other system's changes are accepted as provisional. The owner's first value replaces them, and from then on rule 3 applies.
 5. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value, but cannot change it once set.
-6. Lifecycle updates: Lifecycle stages are calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an identity to Customer. Conflicting later stages are flagged for manual review.
+6. Lifecycle updates: An Organization's lifecycle stage is calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an Organization to Customer. A Person's stage is copied from HubSpot (§3.2). Conflicting later stages are flagged for manual review.
 
 All decisions are recorded in the audit trail with a reason, ensuring every change is traceable.
 
@@ -73,20 +74,7 @@ SUBSCRIBER -> PROSPECT -> MARKETING_QUALIFIED -> SALES_QUALIFIED ->
 ACTIVE_DEAL -> CUSTOMER -> ADVOCATE -> FORMER_CUSTOMER
 ```
 
-**Person lifecycle stages:**
-
-```text
-SUBSCRIBER -> PROSPECT -> MARKETING_QUALIFIED -> SALES_QUALIFIED ->
-ACTIVE_DEAL -> CUSTOMER -> ADVOCATE -> FORMER_CUSTOMER
-```
-
-A Person's stage is derived, never copied, and only moves forward. It is the furthest of:
-
-- Marketing's signal from HubSpot, up to `SALES_QUALIFIED`.
-- Salesforce Lead conversion: `SALES_QUALIFIED`. Sales has accepted the person.
-- The Deals they are a contact on: an open Deal makes them `ACTIVE_DEAL`, a won Deal `CUSTOMER`. Other people at a customer Organization keep their own stage.
-
-Salesforce has no stage on a person: its progress is a Lead, a one-way conversion to an Account and Contact, then Opportunities. Converting a Lead does not create a new Person; the Lead and the new Contact become identity links of the same Person, now attached to an Organization. A disqualified Lead is recorded in the audit trail, not as a stage.
+**Person lifecycle stages:** the same stages, but copied from HubSpot's contact lifecycle stage, not derived. A Salesforce Contact has no stage, so Salesforce never sets it; a Person known only in Salesforce has none until a HubSpot contact with the same email links to them. A Person's stage is Marketing's view of the person and may differ from their Organization's stage, which is derived from deals.
 
 *Cut from the working slice: People, Leads and Lead conversion are designed here but not built (README, "Cut for time").*
 
