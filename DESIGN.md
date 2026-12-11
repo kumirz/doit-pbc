@@ -217,6 +217,16 @@ The PBC maintains its own persistence layer. Storage architecture: relational DB
 | `identity_conflicts` | Ambiguous identity matches. |
 | `checkpoints` | CDC replay and reconciliation positions. |
 
+**Built to adapt without migrations.** No table names an entity or a vendor in its structure. Tables key on generic columns (`entity_type`, `system`, `object_type`, `field`) and keep canonical data as JSON. A new entity or a new system adds rows, not tables or columns. For example, a billing tool's Agreement (§8.2) is stored like this:
+
+| Table | What an Agreement adds (sample values) |
+| --- | --- |
+| `canonical_record` | `agr_01JG2K7Q`, entity type `AGREEMENT`, fields `{"organizationId": "org_01JF8Y2C", "kind": "SUBSCRIPTION", "status": "ACTIVE"}` |
+| `identity_xref` | `chargebee` / `subscription` / `sub_9F2c` → `agr_01JG2K7Q` |
+| `inbox`, `field_state`, `outbox`, `audit_log` | The same kind of rows as any other change |
+
+`lifecycle_state` keeps the lifecycle's supporting facts as one JSON value (deal outcomes today, agreements next), so a new kind of fact adds a key, not a column.
+
 ## 6. Failure and operations
 
 The processing pipeline:
@@ -270,11 +280,10 @@ A new system, for example: Billing, should require only one additional adapter, 
 
 Required additions:
 
-1. Implement a new `ports.Source` adapter.
-2. Implement a modified-since query for reconciliation.
-3. Define field and enum mapping tables.
-4. Implement a writer using canonical IDs.
-5. Configure field ownership policies.
+1. Implement a new adapter.
+2. Define field and enum mapping tables.
+3. Implement a writer using canonical IDs.
+4. Configure field ownership policies.
 
 ### 8.2 Canonical schema evolution
 
@@ -298,6 +307,8 @@ A new system should require only one additional adapter, without changing the co
 | Customer | Organization | No | The entity matched the canonical entity definition |
 | Contact | Person | No | The entity matched the canonical entity definition |
 | Commercial Agreement | Agreement | Yes | The canonical model has **Organization** (who), **Person** (who, individually) and **Deal** (a sales opportunity). All of them describe the relationship up to the signature. After a Deal is won, the model goes quiet. It can't tell whether the customer is still paying, has cancelled, renewed or upgraded. |
+
+Storing Agreement needs no database migration: it is new rows in the existing `canonical_record` tables (§5).
 
 ### 8.3 What breaks first at 100x volume?
 

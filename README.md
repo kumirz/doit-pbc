@@ -1,7 +1,5 @@
 # Customer Identity & Lifecycle PBC
 
-![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](docs/images/pbc-architecture.png)
-
 ## Layout
 
 | Path | What |
@@ -13,6 +11,8 @@
 | [`AI_USAGE.md`](AI_USAGE.md) | Part C, An honest note on how I used AI tools.|
 | [`Dockerfile`](Dockerfile), [`compose.yml`](compose.yml) | Build and run the slice without Go installed |
 
+## Reference Architecture 
+![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](docs/images/pbc-architecture.png)
 ## Run it
 
 The same commands work two ways. Pick one.
@@ -60,9 +60,17 @@ Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `R
 | 6 | Tests | Happy path `TestE2EClosedWonHappyPath`; duplicate `TestE2EDuplicateCDCDelivery`; conflict `TestE2EConflictNameReasserted`; vendor failure with retry `TestE2E429ThenRetry` and `TestTimeoutAfterApplyDoesNotDuplicate`; plus `code/core/` unit tests for staleness, echoes, parking and dead letters. |
 | 7 | Observability | `audit_log`: one row per decision with a human reason, read by `pbc history`; `pbc parked` lists what needs a person, with the reason; one structured `slog` line per decision. |
 
-**Stubbed.** Both vendors are in-process fakes. The CDC stream is replayed from recorded events in `code/fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
+## Stubbed
+Both vendors are in-process mocks. The CDC stream is replayed from recorded events in `code/fixtures/` (as the Pub/Sub API delivers them after Avro decoding), and webhooks are handed straight to the translator.
 
-**Cut for time** (designed, not built): the `/v1` HTTP API and admin surface (the CLI reads the same store); People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); nightly reconciliation and drift checks; deletes, merges and `GAP_OVERFLOW` (each is parked as `PARKED_UNSUPPORTED` or `PARKED_UNTRANSLATABLE` for a person, and the stream carries on); a real Pub/Sub subscriber and its replay checkpoint; webhook signature checks; per-vendor rate budgets; replay of parked and dead-lettered items (`pbc parked` lists them); the deal mirror; Postgres. Each sits behind a seam that exists (`ports.Source`, `ports.Writer`, the store).
+## Cut for time
+**Designed, not built**: 
+- People, Contacts, Leads and lead conversion (the slice covers Organizations and Deals); 
+- Nightly reconciliation and drift checks; deletes, 
+- A real Pub/Sub subscriber and its replay checkpoint,
+- Webhook signature checks
+- Per-vendor rate budgets;
+- Replay of parked and dead-lettered items (`pbc parked` lists them);
 
 ## The three riskiest assumptions
 
