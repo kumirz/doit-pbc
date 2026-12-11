@@ -1,7 +1,9 @@
 // Command pbc runs the Customer Identity & Lifecycle slice.
 //
 //	pbc demo    [--db pbc.db] [--step]        replay the closed-won story against fake vendors;
-//	                                          --step waits for Enter before each step
+//	                                          --step waits for Enter before each step;
+//	                                          --verbose prints each vendor event, the canonical
+//	                                          change the adapter made of it, and the canonical rows it touched
 //	pbc history <org-id|domain> [--db pbc.db] why a record is the way it is
 //	pbc events  [--db pbc.db]                 the published event feed, one JSON envelope per line
 //	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered writes
@@ -9,6 +11,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"time"
 
 	"doit-pbc/adapters/hubspot"
@@ -30,7 +34,7 @@ import (
 )
 
 const usage = `usage:
-  pbc demo    [--db pbc.db] [--step]
+  pbc demo    [--db pbc.db] [--step] [--verbose]
   pbc history <org-id|domain> [--db pbc.db]
   pbc events  [--db pbc.db]
   pbc parked  [--db pbc.db]
@@ -57,6 +61,7 @@ func run(args []string, in io.Reader, out io.Writer) int {
 	fs.SetOutput(out)
 	db := fs.String("db", "pbc.db", "SQLite database file")
 	step := fs.Bool("step", false, "demo: wait for Enter before each step, to present it one at a time")
+	verbose := fs.Bool("verbose", false, "demo: print each vendor event, its canonical SourceChange, and the canonical rows it created or updated")
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
@@ -68,7 +73,7 @@ func run(args []string, in io.Reader, out io.Writer) int {
 		if *step {
 			pause = in
 		}
-		err = demo(ctx, *db, pause, out)
+		err = demo(ctx, *db, pause, *verbose, out)
 	case "history":
 		err = history(ctx, *db, target, out)
 	case "events":
@@ -149,12 +154,14 @@ func parked(ctx context.Context, db string, out io.Writer) error {
 }
 
 // narrator prints numbered steps and the outcome of every change. With
-// pause set (demo --step) it waits for Enter before each step.
+// pause set (demo --step) it waits for Enter before each step; with
+// verbose set (demo --verbose) it also shows what goes in and what changes.
 type narrator struct {
-	out   io.Writer
-	step  int
-	a     *app.App
-	pause *bufio.Reader
+	out     io.Writer
+	step    int
+	a       *app.App
+	pause   *bufio.Reader
+	verbose bool
 }
 
 // wait shows a prompt naming what comes next and blocks until Enter. When
@@ -179,25 +186,217 @@ func (n *narrator) say(format string, args ...any) {
 
 func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 	return src.Run(ctx, func(c canonical.SourceChange) error {
+		var before []store.Row
+		if n.verbose {
+			fmt.Fprintf(n.out, "   adapter → canonical SourceChange:\n%s\n", indentJSON(pruneNulls(c)))
+			var err error
+			if before, err = n.a.Store.CanonicalRows(ctx); err != nil {
+				return err
+			}
+		}
 		o, err := n.a.Processor.Handle(ctx, c)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(n.out, "   %-10s %-11s %-20s → %s\n", c.Source, c.Subject.ObjectType, c.Subject.ExternalID, o.Status)
+		if !n.verbose {
+			return nil
+		}
+		after, err := n.a.Store.CanonicalRows(ctx)
+		if err != nil {
+			return err
+		}
+		printRowDiff(n.out, before, after)
 		return nil
 	})
 }
 
+// vendorEvent prints the event exactly as the vendor sent it, before the
+// adapter sees it. raw is the JSON on the wire: printing the decoded struct
+// instead would drop every field the adapter does not read.
+func (n *narrator) vendorEvent(label string, raw []byte) {
+	if !n.verbose {
+		return
+	}
+	var b bytes.Buffer
+	if err := json.Indent(&b, raw, "      ", "  "); err != nil {
+		b.Reset()
+		b.Write(raw)
+	}
+	fmt.Fprintf(n.out, "   vendor event (%s):\n      %s\n", label, b.String())
+}
+
 func (n *narrator) sf(ctx context.Context, name string) error {
-	var ev salesforce.ChangeEvent
-	if err := readFixture("salesforce/"+name, &ev); err != nil {
+	raw, err := fixtures.Read("salesforce/" + name)
+	if err != nil {
 		return err
 	}
+	var ev salesforce.ChangeEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return err
+	}
+	n.vendorEvent("Salesforce Change Data Capture", raw)
 	return n.ingest(ctx, salesforce.Source{Events: []salesforce.ChangeEvent{ev}, Translator: n.a.SFTranslator})
 }
 
+// hsFixture delivers one recorded HubSpot webhook from the fixtures.
+func (n *narrator) hsFixture(ctx context.Context, name string) error {
+	raw, err := fixtures.Read("hubspot/" + name)
+	if err != nil {
+		return err
+	}
+	var ev hubspot.WebhookEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return err
+	}
+	return n.hsRaw(ctx, ev, raw)
+}
+
+// hs delivers webhook events the fake HubSpot generated, one at a time, so
+// --verbose can show each event next to what it changed.
 func (n *narrator) hs(ctx context.Context, evs ...hubspot.WebhookEvent) error {
-	return n.ingest(ctx, hubspot.WebhookSource{Events: evs, Translator: n.a.HSTranslator})
+	for _, ev := range evs {
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		if err := n.hsRaw(ctx, ev, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *narrator) hsRaw(ctx context.Context, ev hubspot.WebhookEvent, raw []byte) error {
+	n.vendorEvent("HubSpot webhook", raw)
+	return n.ingest(ctx, hubspot.WebhookSource{Events: []hubspot.WebhookEvent{ev}, Translator: n.a.HSTranslator})
+}
+
+// indentJSON renders v as indented JSON, shifted right to sit under a step.
+func indentJSON(v any) string {
+	b, err := json.MarshalIndent(v, "      ", "  ")
+	if err != nil {
+		return "      " + err.Error()
+	}
+	return "      " + string(b)
+}
+
+// pruneNulls round-trips v through JSON and drops null members, so a
+// SourceChange shows only the fields the adapter actually set.
+func pruneNulls(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var x any
+	if err := json.Unmarshal(b, &x); err != nil {
+		return v
+	}
+	var prune func(any) any
+	prune = func(x any) any {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, e := range t {
+				if e == nil {
+					delete(t, k)
+				} else {
+					t[k] = prune(e)
+				}
+			}
+		case []any:
+			for i, e := range t {
+				t[i] = prune(e)
+			}
+		}
+		return x
+	}
+	return prune(x)
+}
+
+// printRowDiff prints the canonical rows a change created (+), updated (~,
+// with each changed column as old → new) or removed (-), or says that it
+// touched none.
+func printRowDiff(out io.Writer, before, after []store.Row) {
+	key := func(r store.Row) string { return r.Table + "\x00" + r.Key }
+	was := map[string]store.Row{}
+	for _, r := range before {
+		was[key(r)] = r
+	}
+	var lines []string
+	for _, r := range after {
+		old, ok := was[key(r)]
+		delete(was, key(r))
+		if !ok {
+			lines = append(lines, created(r)...)
+			continue
+		}
+		if changed := colDiff(old.Cols, r.Cols); len(changed) > 0 {
+			lines = append(lines, fmt.Sprintf("      ~ %-16s %s", r.Table, r.Key))
+			for _, c := range changed {
+				lines = append(lines, "          "+c)
+			}
+		}
+	}
+	for _, r := range before {
+		if _, gone := was[key(r)]; gone {
+			lines = append(lines, fmt.Sprintf("      - %-16s %s  %s", r.Table, r.Key, r.Value()))
+		}
+	}
+	if len(lines) == 0 {
+		fmt.Fprintln(out, "   canonical database: no canonical change")
+		return
+	}
+	fmt.Fprintln(out, "   canonical database:")
+	for _, l := range lines {
+		fmt.Fprintln(out, l)
+	}
+}
+
+// created renders a new row: on one line when it is short, otherwise one
+// column per line so a whole record stays readable.
+func created(r store.Row) []string {
+	if len(r.Cols) <= 2 {
+		return []string{fmt.Sprintf("      + %-16s %s  %s", r.Table, r.Key, r.Value())}
+	}
+	out := []string{fmt.Sprintf("      + %-16s %s", r.Table, r.Key)}
+	names := make([]string, 0, len(r.Cols))
+	for k := range r.Cols {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		out = append(out, fmt.Sprintf("          %s: %s", k, r.Cols[k]))
+	}
+	return out
+}
+
+// colDiff lists the columns whose value differs, as "name: old → new" in
+// name order; a column that is absent on one side shows as (none).
+func colDiff(old, cur map[string]string) []string {
+	names := map[string]bool{}
+	for k := range old {
+		names[k] = true
+	}
+	for k := range cur {
+		names[k] = true
+	}
+	var out []string
+	for k := range names {
+		o, oOK := old[k]
+		c, cOK := cur[k]
+		if oOK == cOK && o == c {
+			continue
+		}
+		if !oOK {
+			o = "(none)"
+		}
+		if !cOK {
+			c = "(none)"
+		}
+		out = append(out, fmt.Sprintf("%s: %s → %s", k, o, c))
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (n *narrator) drain(ctx context.Context) error {
@@ -235,8 +434,9 @@ const (
 )
 
 // demo replays the closed-won story. A non-nil pause makes it wait for a
-// line from pause before each step and before the history.
-func demo(ctx context.Context, db string, pause io.Reader, out io.Writer) error {
+// line from pause before each step and before the history; verbose prints
+// each vendor event, its SourceChange and the canonical rows it touched.
+func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.Writer) error {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Remove(db + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -248,7 +448,7 @@ func demo(ctx context.Context, db string, pause io.Reader, out io.Writer) error 
 		return err
 	}
 	defer a.Close()
-	n := &narrator{out: out, a: a}
+	n := &narrator{out: out, a: a, verbose: verbose}
 	if pause != nil {
 		n.pause = bufio.NewReader(pause)
 	}
@@ -265,11 +465,7 @@ func demo(ctx context.Context, db string, pause io.Reader, out io.Writer) error 
 		return err
 	}
 	n.say("HubSpot webhook: Marketing's company appears. It links by domain; its name \"Acme\" loses to Salesforce's, and its stage counts as a marketing signal.")
-	var created hubspot.WebhookEvent
-	if err := readFixture("hubspot/webhook_company_creation.json", &created); err != nil {
-		return err
-	}
-	if err := n.hs(ctx, created); err != nil {
+	if err := n.hsFixture(ctx, "webhook_company_creation.json"); err != nil {
 		return err
 	}
 	if err := n.drain(ctx); err != nil {
@@ -309,11 +505,7 @@ func demo(ctx context.Context, db string, pause io.Reader, out io.Writer) error 
 	c := a.HS.Company(acmeCompany)
 	c["name"] = "ACME!!"
 	a.HS.PutCompany(acmeCompany, c)
-	var rename hubspot.WebhookEvent
-	if err := readFixture("hubspot/webhook_name_change.json", &rename); err != nil {
-		return err
-	}
-	if err := n.hs(ctx, rename); err != nil {
+	if err := n.hsFixture(ctx, "webhook_name_change.json"); err != nil {
 		return err
 	}
 	if err := n.drain(ctx); err != nil {

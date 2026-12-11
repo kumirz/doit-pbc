@@ -1,7 +1,7 @@
 # Demo walkthrough: what runs underneath `pbc demo`
 
 `go run ./cmd/pbc demo`, run from `code/`, replays a closed-won story against fake Salesforce and HubSpot in seven
-numbered steps; add `--step` to have it wait for Enter before each one. Each step is **one vendor change** travelling through the same pipeline. This page
+numbered steps; add `--step` to have it wait for Enter before each one, and `--verbose` to print each vendor event, its `SourceChange`, and the canonical rows it created or updated. Each step is **one vendor change** travelling through the same pipeline. This page
 follows each one: where it went, what every stage decided, and which rows it left in SQLite.
 
 It was written from a fresh run on commit `389e2a0` and from reading the code each step runs.

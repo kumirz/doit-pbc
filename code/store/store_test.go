@@ -275,3 +275,46 @@ func TestResolveReturnsDatabaseErrors(t *testing.T) {
 		t.Fatal("Resolve on a closed store returned no error")
 	}
 }
+
+func TestCanonicalRowsListsEveryCanonicalTable(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ref := canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"}
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		if err := tx.PutRecord("org_1", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{"name": "Acme Inc"}, UpdatedAt: t0}); err != nil {
+			return err
+		}
+		if err := tx.PutXref("org_1", canonical.EntityOrganization, ref); err != nil {
+			return err
+		}
+		if err := tx.PutKey("org_1", "domain", "acme.com"); err != nil {
+			return err
+		}
+		return tx.PutLifecycle("org_1", store.LifecycleState{Stage: canonical.LifecycleStage("CUSTOMER")})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.CanonicalRows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.Table+" "+r.Key] = r.Value()
+	}
+	want := map[string]string{
+		"canonical_record org_1":              "Acme Inc",
+		"identity_xref sys-a/org/A1":          "org_1",
+		"identity_keys domain=acme.com org_1": "org_1",
+		"lifecycle_state org_1":               "CUSTOMER",
+	}
+	if rec := rows[0]; rec.Table != "canonical_record" || rec.Cols["name"] != "Acme Inc" || rec.Cols["entity"] != "ORGANIZATION" {
+		t.Errorf("canonical_record should expose each field as its own column, got %+v", rec)
+	}
+	for k, sub := range want {
+		if v, ok := got[k]; !ok || !strings.Contains(v, sub) {
+			t.Errorf("row %q = %q (present %v), want it to mention %q; all rows: %v", k, v, ok, sub, got)
+		}
+	}
+}

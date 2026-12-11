@@ -78,3 +78,58 @@ func TestDemoWithoutStepNeverWaits(t *testing.T) {
 		t.Errorf("demo without --step prompted for Enter")
 	}
 }
+
+// steps splits demo output into the text of each numbered step.
+func steps(out string) map[int]string {
+	m := map[int]string{}
+	for i := 1; i <= 7; i++ {
+		start := strings.Index(out, fmt.Sprintf(" %d. ", i))
+		if start < 0 {
+			continue
+		}
+		end := strings.Index(out[start+1:], fmt.Sprintf(" %d. ", i+1))
+		if end < 0 {
+			end = len(out) - start - 1
+		}
+		m[i] = out[start : start+1+end]
+	}
+	return m
+}
+
+func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose"}, nil, &out); code != 0 {
+		t.Fatalf("demo --verbose exited %d:\n%s", code, out.String())
+	}
+	s := steps(strings.Join(strings.Fields(out.String()), " "))
+	checks := []struct {
+		step int
+		want []string
+	}{
+		{1, []string{"vendor event", "ChangeEventHeader", "001Hs000034AcmeAAA", `"Website": "https://www.acme.com/en"`, `"commitNumber"`, "SourceChange", "Acme Inc",
+			"+ canonical_record", "+ identity_xref salesforce/Account/001Hs000034AcmeAAA", "+ identity_keys"}},
+		{2, []string{"company.creation", `"changeFlag": "CREATED"`, "+ identity_xref hubspot/company/9001",
+			"~ lifecycle_state", "stage: (none) → SALES_QUALIFIED", "~ canonical_record", "lifecycleStage: (none) → SALES_QUALIFIED"}},
+		{3, []string{"+ canonical_record", "ACTIVE_DEAL"}},
+		{5, []string{"vendor event", "no canonical change"}},
+	}
+	for _, c := range checks {
+		for _, w := range c.want {
+			if !strings.Contains(s[c.step], w) {
+				t.Errorf("step %d lacks %q:\n%s", c.step, w, s[c.step])
+			}
+		}
+	}
+}
+
+func TestDemoWithoutVerbosePrintsNoPayloads(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db")}, nil, &out); code != 0 {
+		t.Fatalf("demo exited %d", code)
+	}
+	for _, w := range []string{"vendor event", "ChangeEventHeader", "canonical_record"} {
+		if strings.Contains(out.String(), w) {
+			t.Errorf("plain demo printed %q", w)
+		}
+	}
+}
