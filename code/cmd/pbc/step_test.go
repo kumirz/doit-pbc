@@ -29,10 +29,10 @@ func TestDemoStepWaitsForEnterBeforeEachStep(t *testing.T) {
 	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--step"}, kb, &out); code != 0 {
 		t.Fatalf("demo --step exited %d:\n%s", code, out.String())
 	}
-	if len(kb.seen) != 8 {
-		t.Fatalf("waited %d times, want 8: before each of the 7 steps and before the history", len(kb.seen))
+	if len(kb.seen) != 12 {
+		t.Fatalf("waited %d times, want 12: before each of the 11 steps and before the history", len(kb.seen))
 	}
-	for i, screen := range kb.seen[:7] {
+	for i, screen := range kb.seen[:11] {
 		step := i + 1
 		if strings.Contains(screen, fmt.Sprintf("\n%d. ", step)) {
 			t.Errorf("step %d was printed before Enter was pressed", step)
@@ -46,8 +46,8 @@ func TestDemoStepWaitsForEnterBeforeEachStep(t *testing.T) {
 			t.Errorf("the prompt before step %d should name it and say briefly what it does, got %q", step, prompt)
 		}
 	}
-	if last := kb.seen[7]; !strings.Contains(last, "\n7. ") || strings.Contains(last, "History of") {
-		t.Errorf("the last wait should come after step 7 and before the history")
+	if last := kb.seen[11]; !strings.Contains(last, "\n11. ") || strings.Contains(last, "History of") {
+		t.Errorf("the last wait should come after step 11 and before the history")
 	} else if prompt := strings.TrimSpace(last[strings.LastIndex(last, "\n"):]); !strings.HasPrefix(prompt, "Press Enter for the history: ") {
 		t.Errorf("the prompt before the history should say what it shows, got %q", prompt)
 	}
@@ -61,7 +61,7 @@ func TestDemoStepCarriesOnWhenInputEnds(t *testing.T) {
 	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--step"}, strings.NewReader("\n"), &out); code != 0 {
 		t.Fatalf("demo --step with one Enter then EOF exited %d:\n%s", code, out.String())
 	}
-	for _, want := range []string{"\n7. ", "History of acme.com"} {
+	for _, want := range []string{"\n11. ", "History of acme.com"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("after input ended the demo stopped early: no %q", want)
 		}
@@ -88,7 +88,7 @@ func TestDemoWithoutStepNeverWaits(t *testing.T) {
 // steps splits demo output into the text of each numbered step.
 func steps(out string) map[int]string {
 	m := map[int]string{}
-	for i := 1; i <= 7; i++ {
+	for i := 1; i <= 11; i++ {
 		start := strings.Index(out, fmt.Sprintf(" %d. ", i))
 		if start < 0 {
 			continue
@@ -344,5 +344,43 @@ func TestDemoVerboseTrimsLongValues(t *testing.T) {
 	}
 	if !regexp.MustCompile(`│ org_[0-9A-Z]{26} +│`).MatchString(out.String()) {
 		t.Errorf("canonical org ids should print whole")
+	}
+}
+
+// Steps 8 to 11: Marketing creates Globex in HubSpot before Sales has an
+// Account. HubSpot's values hold, provisionally, until Salesforce links an
+// Account; from then on Salesforce owns them and HubSpot's edits are undone.
+func TestDemoShowsAHubSpotFirstOrganizationSalesforceLaterOwns(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db")}, nil, &out); code != 0 {
+		t.Fatalf("demo exited %d:\n%s", code, out.String())
+	}
+	flat := " " + strings.Join(strings.Fields(out.String()), " ")
+	s := steps(flat)
+	checks := []struct {
+		step int
+		want []string
+	}{
+		{8, []string{"Globex", "hubspot company 9002 → APPLIED", `HubSpot company 9002: name="Globex"`}},
+		{9, []string{"Globex Industries", "hubspot company 9002 → APPLIED", `HubSpot company 9002: name="Globex Industries"`}},
+		{10, []string{"salesforce Account 001Hs000034GlobAAA → APPLIED", `HubSpot company 9002: name="Globex Corporation"`}},
+		{11, []string{"Globex!!", "hubspot company 9002 → REJECTED_NOT_OWNER", `HubSpot company 9002: name="Globex Corporation"`}},
+	}
+	for _, c := range checks {
+		for _, w := range c.want {
+			if !strings.Contains(s[c.step], w) {
+				t.Errorf("step %d lacks %q:\n%s", c.step, w, s[c.step])
+			}
+		}
+	}
+	i := strings.Index(flat, "History of globex.com")
+	if i < 0 {
+		t.Fatal("the demo should end with the history of globex.com too")
+	}
+	h := flat[i:]
+	for _, w := range []string{"provisional: owner has no record (salesforce owns name)", "LINKED", "REJECTED_NOT_OWNER name is owned by salesforce"} {
+		if !strings.Contains(h, w) {
+			t.Errorf("globex.com's history lacks %q:\n%s", w, h)
+		}
 	}
 }

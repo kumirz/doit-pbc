@@ -174,6 +174,9 @@ type narrator struct {
 	// presenter may resize the window between steps).
 	width int
 	steps []traceStep // translation steps of the change being ingested
+	// company is the HubSpot company the dispatcher line reports on: Acme's,
+	// then Globex's once the demo turns to it.
+	company string
 }
 
 // traceStep is one mapping an adapter made: a vendor value, the canonical
@@ -602,10 +605,10 @@ func (n *narrator) drain(ctx context.Context) error {
 			pending++
 		}
 	}
-	c := n.a.HS.Company(acmeCompany)
+	c := n.a.HS.Company(n.company)
 	n.gap()
 	fmt.Fprintf(n.out, "   dispatcher: %d write(s) pending; HubSpot company %s: name=%q lifecyclestage=%s\n",
-		pending, acmeCompany, c["name"], c["lifecyclestage"])
+		pending, n.company, c["name"], c["lifecyclestage"])
 	if n.verbose {
 		after, err := n.snapshot(ctx)
 		if err != nil {
@@ -628,6 +631,9 @@ const (
 	acmeAccount = "001Hs000034AcmeAAA"
 	acmeOpp     = "006Hs00000AcmeQ1AAC"
 	acmeCompany = "9001"
+
+	globexAccount = "001Hs000034GlobAAA"
+	globexCompany = "9002"
 )
 
 // demo replays the closed-won story. A non-nil pause makes it wait for a
@@ -645,7 +651,7 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, width i
 		return err
 	}
 	defer a.Close()
-	n := &narrator{out: out, a: a, verbose: verbose, width: width}
+	n := &narrator{out: out, a: a, verbose: verbose, width: width, company: acmeCompany}
 	if pause != nil {
 		n.pause = bufio.NewReader(pause)
 	}
@@ -723,15 +729,72 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, width i
 		return err
 	}
 
-	n.wait("the history: Everything the PBC recorded about acme.com, and why")
-	id, _, err := a.Store.Resolve(ctx, "acme.com")
-	if err != nil {
+	if err := globexStory(ctx, n); err != nil {
 		return err
 	}
-	entries, err := a.Store.History(ctx, id)
-	if err != nil {
-		return err
+
+	n.wait("the history: Everything the PBC recorded about acme.com and globex.com, and why")
+	for _, domain := range []string{"acme.com", "globex.com"} {
+		id, _, err := a.Store.Resolve(ctx, domain)
+		if err != nil {
+			return err
+		}
+		entries, err := a.Store.History(ctx, id)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "\nHistory of %s (%s), as `pbc history %s` prints it:\n%s", domain, id, domain, app.FormatHistory(entries))
 	}
-	fmt.Fprintf(out, "\nHistory of acme.com (%s), as `pbc history acme.com` prints it:\n%s", id, app.FormatHistory(entries))
 	return nil
+}
+
+// globexStory is steps 8 to 11: Marketing creates a company in HubSpot
+// before Sales has an Account for it. While Salesforce has no record, the
+// fields it owns take HubSpot's values, provisionally, and nothing is
+// written to Salesforce. Once an Account links, Salesforce's values replace
+// them and HubSpot's later edits are rejected (core/ownership.go).
+func globexStory(ctx context.Context, n *narrator) error {
+	a := n.a
+	n.company = globexCompany
+	n.say("Marketing creates a company in HubSpot that Sales has never seen, and HubSpot's values are accepted",
+		"HubSpot webhook: Marketing creates \"Globex\" (globex.com). No Salesforce Account matches, so a new Organization is identified with HubSpot's values, accepted as provisional. Nothing is written to Salesforce.")
+	a.HS.PutCompany(globexCompany, map[string]string{"name": "Globex", "domain": "globex.com", "lifecyclestage": "lead"})
+	if err := n.hsFixture(ctx, "webhook_globex_company_creation.json"); err != nil {
+		return err
+	}
+	if err := n.drain(ctx); err != nil {
+		return err
+	}
+
+	n.say("A marketer renames it in HubSpot, and the rename is accepted while Salesforce has no record",
+		"A marketer renames it \"Globex Industries\" in HubSpot. Salesforce still has no Account, so HubSpot may change the name: accepted, still provisional.")
+	if err := n.renameInHubSpot(ctx, globexCompany, "Globex Industries", "webhook_globex_name_change.json"); err != nil {
+		return err
+	}
+
+	n.say("Sales creates the Account in Salesforce, which takes the name over and writes it to HubSpot",
+		"Salesforce CDC: Sales creates the Account \"Globex Corporation\" (globex.com). It links by domain, Salesforce's values replace the provisional ones, and the name is written back to HubSpot.")
+	a.SF.Put("Account", globexAccount, map[string]any{"Name": "Globex Corporation", "Website": "https://globex.com"})
+	if err := n.sf(ctx, "globex_account_create.json"); err != nil {
+		return err
+	}
+	if err := n.drain(ctx); err != nil {
+		return err
+	}
+
+	n.say("The marketer renames it again, and now Salesforce's name wins",
+		"A marketer renames it \"Globex!!\" in HubSpot. Salesforce has the Account now and owns the name: the edit is rejected and Salesforce's value restored.")
+	return n.renameInHubSpot(ctx, globexCompany, "Globex!!", "webhook_globex_name_change_after_salesforce.json")
+}
+
+// renameInHubSpot is a marketer editing a company's name in HubSpot, then
+// HubSpot's webhook for that edit and the dispatcher's turn.
+func (n *narrator) renameInHubSpot(ctx context.Context, company, name, fixture string) error {
+	c := n.a.HS.Company(company)
+	c["name"] = name
+	n.a.HS.PutCompany(company, c)
+	if err := n.hsFixture(ctx, fixture); err != nil {
+		return err
+	}
+	return n.drain(ctx)
 }
