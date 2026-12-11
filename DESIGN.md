@@ -217,7 +217,7 @@ The PBC maintains its own persistence layer. Storage architecture: relational DB
 | `identity_conflicts` | Ambiguous identity matches. |
 | `checkpoints` | CDC replay and reconciliation positions. |
 
-How the tables relate. Every link is by `canonical_id` (or by the inbox's event key); the schema declares no foreign keys, so each table can be written in the same transaction in any order.
+How the tables relate, with PostgreSQL column types. Every link is by `canonical_id` (or by the inbox's event key); the schema declares no foreign keys, so each table can be written in the same transaction in any order.
 
 ```mermaid
 erDiagram
@@ -231,92 +231,92 @@ erDiagram
     identity_keys }o--o{ identity_conflicts : "collide in"
 
     canonical_record {
-        TEXT canonical_id PK "org_, per_ or deal_ ULID"
-        TEXT entity_type "ORGANIZATION, PERSON, DEAL"
-        TEXT fields "JSON map of canonical fields"
-        TEXT extensions "JSON, vendor-only data"
-        INTEGER created_at
-        INTEGER updated_at
+        VARCHAR canonical_id PK "org_, per_ or deal_ ULID"
+        VARCHAR entity_type "ORGANIZATION, PERSON, DEAL"
+        VARCHAR fields "JSON map of canonical fields"
+        VARCHAR extensions "JSON, vendor-only data"
+        TIMESTAMP created_at
+        TIMESTAMP updated_at
     }
     identity_xref {
-        TEXT system PK "salesforce, hubspot"
-        TEXT object_type PK "Account, company"
-        TEXT external_id PK "the vendor's record ID"
-        TEXT canonical_id FK
-        TEXT entity_type
-        INTEGER created_at
-        INTEGER updated_at
+        VARCHAR system PK "salesforce, hubspot"
+        VARCHAR object_type PK "Account, company"
+        VARCHAR external_id PK "the vendor's record ID"
+        VARCHAR canonical_id FK
+        VARCHAR entity_type
+        TIMESTAMP created_at
+        TIMESTAMP updated_at
     }
     identity_keys {
-        TEXT key_type PK "domain, email"
-        TEXT key_value PK "normalized, e.g. acme.com"
-        TEXT canonical_id PK, FK
-        INTEGER created_at
-        INTEGER updated_at
+        VARCHAR key_type PK "domain, email"
+        VARCHAR key_value PK "normalized, e.g. acme.com"
+        VARCHAR canonical_id PK, FK
+        TIMESTAMP created_at
+        TIMESTAMP updated_at
     }
     field_state {
-        TEXT canonical_id PK, FK
-        TEXT field PK "e.g. name"
-        INTEGER applied_at "source time of the applied value"
-        TEXT source "system that set it"
-        TEXT written_hash "hash of our last write, for echo detection"
+        VARCHAR canonical_id PK, FK
+        VARCHAR field PK "e.g. name"
+        TIMESTAMP applied_at "source time of the applied value"
+        VARCHAR source "system that set it"
+        VARCHAR written_hash "hash of our last write, for echo detection"
     }
     lifecycle_state {
-        TEXT canonical_id PK, FK
-        TEXT stage "derived lifecycle stage"
-        TEXT marketing_stage "latest marketing signal"
-        TEXT deals "JSON facts: deal outcomes"
-        INTEGER created_at
-        INTEGER updated_at
+        VARCHAR canonical_id PK, FK
+        VARCHAR stage "derived lifecycle stage"
+        VARCHAR marketing_stage "latest marketing signal"
+        VARCHAR deals "JSON facts: deal outcomes"
+        TIMESTAMP created_at
+        TIMESTAMP updated_at
     }
     inbox {
-        INTEGER id PK
-        TEXT source UK "system that sent the event"
-        TEXT source_event_id UK "unique per source: idempotency"
-        TEXT subject_key "vendor record the event is about"
-        TEXT status "APPLIED, DUPLICATE, PARKED_..."
-        TEXT reason
-        TEXT payload "the canonical change, JSON"
-        INTEGER received_at
+        BIGINT id PK
+        VARCHAR source UK "system that sent the event"
+        VARCHAR source_event_id UK "unique per source: idempotency"
+        VARCHAR subject_key "vendor record the event is about"
+        VARCHAR status "APPLIED, DUPLICATE, PARKED_..."
+        VARCHAR reason
+        VARCHAR payload "the canonical change, JSON"
+        TIMESTAMP received_at
     }
     outbox {
-        INTEGER id PK
-        TEXT kind "VENDOR_WRITE or EVENT"
-        TEXT target "vendor to write to, empty for events"
-        TEXT subject_id FK "canonical_id"
-        INTEGER sequence "per-subject event order"
-        TEXT payload "JSON write or event envelope"
-        TEXT status "PENDING, DELIVERED, DEAD_LETTERED, PARKED_..."
-        INTEGER attempts
-        INTEGER next_attempt_at "backoff"
-        TEXT last_error
-        INTEGER created_at
+        BIGINT id PK
+        VARCHAR kind "VENDOR_WRITE or EVENT"
+        VARCHAR target "vendor to write to, empty for events"
+        VARCHAR subject_id FK "canonical_id"
+        BIGINT sequence "per-subject event order"
+        VARCHAR payload "JSON write or event envelope"
+        VARCHAR status "PENDING, DELIVERED, DEAD_LETTERED, PARKED_..."
+        BIGINT attempts
+        TIMESTAMP next_attempt_at "backoff"
+        VARCHAR last_error
+        TIMESTAMP created_at
     }
     audit_log {
-        INTEGER id PK
-        INTEGER at
-        TEXT canonical_id FK
-        TEXT source
-        TEXT source_event_id "links to inbox"
-        TEXT subject
-        TEXT field
-        TEXT decision "APPLIED, REJECTED_NOT_OWNER, ..."
-        TEXT reason "human-readable why"
-        TEXT detail "JSON"
+        BIGINT id PK
+        TIMESTAMP at
+        VARCHAR canonical_id FK
+        VARCHAR source
+        VARCHAR source_event_id "links to inbox"
+        VARCHAR subject
+        VARCHAR field
+        VARCHAR decision "APPLIED, REJECTED_NOT_OWNER, ..."
+        VARCHAR reason "human-readable why"
+        VARCHAR detail "JSON"
     }
     identity_conflicts {
-        TEXT id PK
-        TEXT key_type "the key that matched twice"
-        TEXT key_value
-        TEXT subject "the incoming vendor record"
-        TEXT candidates "JSON list of canonical_ids"
-        TEXT status "OPEN until a person resolves it"
-        INTEGER opened_at
+        VARCHAR id PK
+        VARCHAR key_type "the key that matched twice"
+        VARCHAR key_value
+        VARCHAR subject "the incoming vendor record"
+        VARCHAR candidates "JSON list of canonical_ids"
+        VARCHAR status "OPEN until a person resolves it"
+        TIMESTAMP opened_at
     }
     checkpoints {
-        TEXT source PK "designed, not built in the slice"
-        TEXT position "CDC replay ID or reconciliation time"
-        INTEGER updated_at
+        VARCHAR source PK "designed, not built in the slice"
+        VARCHAR position "CDC replay ID or reconciliation time"
+        TIMESTAMP updated_at
     }
 ```
 
