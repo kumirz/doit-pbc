@@ -13,14 +13,12 @@
 
 ## Reference Architecture 
 ![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](docs/images/pbc-architecture.png)
-## Tech stack
+## Demo Tech stack
 
 | Layer | What the demo uses |
 | --- | --- |
 | Language | Go 1.24, standard library first (`net/http`, `log/slog`) |
 | Storage | SQLite through `modernc.org/sqlite`, one file, `pbc.db` |
-| Canonical IDs | ULIDs (`oklog/ulid`): `org_…`, `per_…`, `deal_…` |
-| Contracts | JSON Schema 2020-12 in [`code/schema/canonical/v1/`](code/schema/canonical/v1) |
 | Vendors | In-process fakes: an in-memory Salesforce org, and HubSpot's CRM v3 API served over real HTTP (`httptest`), so status codes, `Retry-After` and timeouts behave as they would in production. Events are recorded payloads in `code/fixtures/` |
 | Demo | The `pbc` CLI: `demo` (`--step`, `--verbose`, `--width`), `history`, `events`, `parked` |
 | Tests | `go test`: unit tests, end-to-end tests in `code/e2e/`, and the race detector |
