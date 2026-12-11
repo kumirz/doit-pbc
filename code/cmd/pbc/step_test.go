@@ -127,9 +127,16 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 			}
 		}
 	}
-	// Every canonical table shows when each row was created and last updated.
-	if n := strings.Count(s[1], "│ created_at │ updated_at │"); n != 4 {
-		t.Errorf("step 1 printed created_at and updated_at in %d of its 4 tables", n)
+	// A new row shows when it was created; an updated row when it was
+	// updated. Step 1 only inserts, so its 4 tables show created_at alone.
+	if n := strings.Count(s[1], "│ created_at │"); n != 4 || strings.Contains(s[1], "updated_at") {
+		t.Errorf("step 1 should show created_at in all 4 tables (got %d) and no updated_at:\n%s", n, s[1])
+	}
+	// Step 3 updates the organization: its table shows updated_at alone.
+	org := s[3][strings.Index(s[3], "canonical_record (ORGANIZATION)"):]
+	org = org[:strings.Index(org, "└")]
+	if !strings.Contains(org, "updated_at") || strings.Contains(org, "created_at") {
+		t.Errorf("an updated record should show updated_at and not created_at:\n%s", org)
 	}
 	if strings.Contains(out.String(), `"sourceEventId":`) {
 		t.Errorf("demo --verbose still prints the SourceChange object; it should show the translation steps instead")

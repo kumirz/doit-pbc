@@ -378,14 +378,38 @@ func printGrid(out io.Writer, title string, lines []gridLine) {
 			}
 		}
 	}
+	// A new row shows when it was created, an updated row (was and now) when
+	// it was updated: the other timestamp says nothing about this change.
+	hide := map[string]string{"+": "updated_at", "was": "created_at", "now": "created_at", "-": ""}
+	used := map[string]bool{}
 	cells := [][]string{header}
 	for _, l := range lines {
 		row := []string{l.op}
 		for _, c := range header[1:] {
-			row = append(row, l.row.Cols[c])
+			v := l.row.Cols[c]
+			if c == hide[l.op] {
+				v = ""
+			}
+			used[c] = used[c] || v != ""
+			row = append(row, v)
 		}
 		cells = append(cells, row)
 	}
+	// Drop a timestamp column no row in this table uses.
+	keep := []int{0}
+	for i, c := range header[1:] {
+		if (c != "created_at" && c != "updated_at") || used[c] {
+			keep = append(keep, i+1)
+		}
+	}
+	for r, row := range cells {
+		kept := make([]string, len(keep))
+		for k, i := range keep {
+			kept[k] = row[i]
+		}
+		cells[r] = kept
+	}
+	header = cells[0]
 	widths := make([]int, len(header))
 	for _, row := range cells {
 		for i, c := range row {
