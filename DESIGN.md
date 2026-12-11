@@ -28,15 +28,15 @@ Ownership is defined at the field level, not the record level. Each field has an
 
 ### Resolving conflicting edits
 
-Every incoming change is checked field by field, in this order:
+Every incoming change is checked field by field:
 
-1. **Stale?** Each field remembers the source time of the value it holds. A change older than that is skipped (`SKIPPED_STALE`), so a late or replayed event never overwrites a newer value.
-2. **Our own write coming back?** A change made by the PBC itself (Salesforce `changeOrigin` carries our client name; HubSpot `sourceId` is our app) whose value matches one of the last 8 values we wrote is an echo and is dropped (`SKIPPED_ECHO`). This is what stops the two systems ping-ponging.
-3. **From the owner?** The owner's value is applied. A non-owner's edit is rejected (`REJECTED_NOT_OWNER`) and the owner's value is written back to that system, so both show the same thing.
-4. **Fill if empty.** For fill-if-empty fields, the secondary system's value is applied only while the owner has none.
-5. **Lifecycle stage** is never taken from a vendor. HubSpot's stage counts as a marketing signal, capped at Sales-qualified; only a Deal can make a Customer. If HubSpot shows a later stage than the PBC derived, the PBC does not try to move it back (HubSpot refuses backward moves through the API unless the stage is cleared first); it records `TARGET_AHEAD` for a person.
+1. Stale changes: Older updates are skipped to prevent overwriting newer values.
+2. Echo detection: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
+3. Field ownership: Only the designated owner can update a field; non-owner changes are rejected, and the owner's value is restored.
+4. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value.
+5. Lifecycle updates: Lifecycle stages are calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an identity to Customer. Conflicting later stages are flagged for manual review.
 
-Every one of these decisions is written to the audit trail with its reason.
+All decisions are recorded in the audit trail with a reason, ensuring every change is traceable.
 
 ## 3. Canonical schema and shared vocabulary
 
