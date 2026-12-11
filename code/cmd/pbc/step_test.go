@@ -148,6 +148,9 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 	if !strings.Contains(org, "updated_at") || strings.Contains(org, "created_at") {
 		t.Errorf("an updated record should show updated_at and not created_at:\n%s", org)
 	}
+	if strings.Contains(out.String(), "→ origin") {
+		t.Errorf("demo --verbose should not print an origin translation step")
+	}
 	if strings.Contains(out.String(), `"sourceEventId":`) {
 		t.Errorf("demo --verbose still prints the SourceChange object; it should show the translation steps instead")
 	}

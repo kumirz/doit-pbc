@@ -112,11 +112,6 @@ func (t Translator) Translate(ctx context.Context, ev WebhookEvent) (canonical.S
 	t.step(fmt.Sprintf("eventId %d", ev.EventID), "sourceEventId "+c.SourceEventID, "the inbox's dedup key: a redelivery repeats it")
 	t.step(fmt.Sprintf("occurredAt %d", ev.OccurredAt), "occurredAt "+c.OccurredAt.Format(time.RFC3339),
 		"for staleness: an older change cannot overwrite a newer one")
-	if c.Origin == canonical.OriginPBC {
-		t.step(fmt.Sprintf("sourceId %q", ev.SourceID), "origin PBC", "the PBC's own app made this change: an echo candidate")
-	} else {
-		t.step(fmt.Sprintf("sourceId %q", ev.SourceID), "origin OTHER", "not the PBC's app ("+ownSourceID+"): a person or another system")
-	}
 	props := map[string]string{}
 	switch ev.SubscriptionType {
 	case "company.creation":

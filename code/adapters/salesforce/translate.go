@@ -125,11 +125,6 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 	t.step("transactionKey:sequenceNumber:recordId", "sourceEventId "+c.SourceEventID, "the inbox's dedup key: a redelivery repeats it")
 	t.step(fmt.Sprintf("commitTimestamp %d", h.CommitTimestamp), "occurredAt "+c.OccurredAt.Format(time.RFC3339),
 		"for staleness: an older change cannot overwrite a newer one")
-	if c.Origin == canonical.OriginPBC {
-		t.step(fmt.Sprintf("changeOrigin %q", h.ChangeOrigin), "origin PBC", "written by the PBC's own client: an echo candidate")
-	} else {
-		t.step(fmt.Sprintf("changeOrigin %q", h.ChangeOrigin), "origin OTHER", "not the PBC's client ("+ClientName+"): a person or another system")
-	}
 
 	fields, present := ev.Fields, sentFields(ev)
 	if ev.isGap() {

@@ -149,7 +149,6 @@ func TestTraceShowsRereadAndEachProperty(t *testing.T) {
 		"subscriptionType company.creation → re-read company 9001",
 		"eventId 1001 → sourceEventId 1001",
 		"occurredAt 1796807700000 → occurredAt 2026-12-09T09:15:00Z",
-		`sourceId "userId:7812345" → origin OTHER`,
 		`domain "acme.com" → primaryDomain acme.com`,
 		`lifecyclestage "salesqualifiedlead" → marketingStage SALES_QUALIFIED`,
 		`name "Acme" → name "Acme"`,
@@ -157,6 +156,9 @@ func TestTraceShowsRereadAndEachProperty(t *testing.T) {
 		if !strings.Contains(all, w) {
 			t.Errorf("no translation step %q in:\n%s", w, all)
 		}
+	}
+	if strings.Contains(all, "origin") || strings.Contains(all, "sourceId") {
+		t.Errorf("the trace should leave out origin:\n%s", all)
 	}
 	// Properties are mapped in name order, so the trace reads the same every run.
 	if d, l, n := strings.Index(all, `domain "`), strings.Index(all, `lifecyclestage "`), strings.Index(all, `name "`); !(d < l && l < n) {

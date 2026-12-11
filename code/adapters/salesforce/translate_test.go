@@ -316,13 +316,24 @@ func TestTraceShowsEachAccountMapping(t *testing.T) {
 		"changeType CREATE on Account → kind ORGANIZATION_OBSERVED",
 		"transactionKey:sequenceNumber:recordId → sourceEventId 0004c3e1-7a2b-41f8-a1a7-3b4c5d6e7f80:1:"+acmeAccount,
 		"commitTimestamp 1796806800000 → occurredAt 2026-12-09T09:00:00Z",
-		`changeOrigin "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/" → origin OTHER`,
 		`Name "Acme Inc" → name "Acme Inc"`,
 		`Website "https://www.acme.com/en" → primaryDomain acme.com`,
 		`Industry "Technology" → industrySector TECHNOLOGY`,
 		"NumberOfEmployees 120 → employeeBand B51_200",
 		`BillingCountryCode "GB" → countryCode GB`,
 	)
+}
+
+// Origin (did the PBC make this change?) feeds echo detection only; the
+// trace leaves it out, since "origin OTHER" reads like a source system.
+func TestTraceLeavesOutOrigin(t *testing.T) {
+	tr, steps := traced(salesforce.NewFakeOrg())
+	translateOne(t, tr, "account_create.json")
+	for _, s := range *steps {
+		if strings.Contains(s, "origin") || strings.Contains(s, "changeOrigin") {
+			t.Errorf("trace step %q is about origin", s)
+		}
+	}
 }
 
 func TestTraceShowsOpportunityRereadAndOutcome(t *testing.T) {
