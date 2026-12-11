@@ -104,7 +104,7 @@ func (d *Dispatcher) delivered(ctx context.Context, w store.OutboxWrite, res can
 				return err
 			} else if !has {
 				ref := canonical.ExternalRef{System: w.Target, ObjectType: res.ObjectType, ExternalID: res.ExternalID}
-				if err := tx.PutXref(w.CanonicalID, w.Entity, ref); errors.Is(err, store.ErrXrefTaken) {
+				if err := tx.PutXref(w.CanonicalID, w.Entity, ref, d.clk.Now()); errors.Is(err, store.ErrXrefTaken) {
 					other, _, _ := tx.LookupXref(ref)
 					conflict = fmt.Sprintf("%s %s %s is already linked to %s; the link was left alone for a person to resolve",
 						w.Target, res.ObjectType, res.ExternalID, other)

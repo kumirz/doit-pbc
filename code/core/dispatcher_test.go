@@ -257,7 +257,7 @@ func TestNewerWriteIsNotOverwrittenByRetry(t *testing.T) {
 func TestDeliveryToRecordLinkedElsewhereRaisesConflict(t *testing.T) {
 	e, d, _, org := dispatchEnv(t, stubStep{res: canonical.WriteResult{ExternalID: "901", ObjectType: "company"}})
 	ref := canonical.ExternalRef{System: hs, ObjectType: "company", ExternalID: "901"}
-	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error { return tx.PutXref("org_OTHER", canonical.EntityOrganization, ref) })
+	_ = e.st.Tx(context.Background(), func(tx *store.Tx) error { return tx.PutXref("org_OTHER", canonical.EntityOrganization, ref, t0) })
 	if n := e.runOnce(d); n != 1 {
 		t.Fatalf("delivered %d, want 1", n)
 	}

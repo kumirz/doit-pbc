@@ -1,12 +1,13 @@
 # Demo walkthrough: what runs underneath `pbc demo`
 
 `go run ./cmd/pbc demo`, run from `code/`, replays a closed-won story against fake Salesforce and HubSpot in seven
-numbered steps; add `--step` to have it wait for Enter before each one. Each step is **one vendor change** travelling through the same pipeline. This page
+numbered steps; add `--step` to have it wait for Enter before each one, and `--verbose` to print each vendor event, the adapter's translation steps, and every row it created or updated, in the canonical tables and in the sync bookkeeping (inbox, outbox, field state, audit log). Each step is **one vendor change** travelling through the same pipeline. This page
 follows each one: where it went, what every stage decided, and which rows it left in SQLite.
 
-It was written from a fresh run on commit `389e2a0` and from reading the code each step runs.
-Ids, trace ids and timestamps change on every run.
+It was written from a fresh run and from reading the code each step runs; the line references were last
+checked against commit `76241a6` (branch `feat/demo-verbose`). Ids, trace ids and timestamps change on every run.
 
+- [Reading `demo --verbose`](#reading-demo---verbose)
 - [The pipeline every step goes through](#the-pipeline-every-step-goes-through)
 - [Where each step stopped](#where-each-step-stopped)
 - [Step 1: Account created](#step-1-account-created)
@@ -20,21 +21,43 @@ Ids, trace ids and timestamps change on every run.
 
 ## How to read the diagrams
 
-Each step has two diagrams:
+Each step has a **swimlane**: who talked to whom, in order. The lanes are Salesforce, the adapters,
+the core, SQLite, the dispatcher and HubSpot. **The shaded block is one SQLite transaction:** nothing
+inside it reaches a vendor until it commits. What each step did at every stage of the pipeline is in
+[Where each step stopped](#where-each-step-stopped) and in the step's stage table.
 
-- **Flow:** the nine stages of the pipeline, coloured by what this step did at each one.
-- **Swimlane:** who talked to whom, in order. The lanes are Salesforce, the adapters, the core,
-  SQLite, the dispatcher and HubSpot. **The shaded block is one SQLite transaction:** nothing inside
-  it reaches a vendor until it commits.
+## Reading `demo --verbose`
 
-The flow diagrams use the same four colours throughout:
+`go run ./cmd/pbc demo --step --verbose` is the way to present a step and its data together. `--step`
+stops before each step behind a one-line summary (`Press Enter for step 4: The deal is Closed Won, so
+the Organization becomes a CUSTOMER; HubSpot answers 429 once`). `--verbose` prints, for every change
+the step feeds in:
 
-| Colour | Meaning |
+| Part | What it shows |
 | --- | --- |
-| Dark blue | Did work |
-| Pink | The step's deciding moment |
-| White, dashed border | Passed through, nothing to do |
-| Grey | Not reached |
+| `vendor event (…)` | The Salesforce CDC event or HubSpot webhook exactly as it arrives, before the adapter sees it. |
+| `adapter translation (…)` | One line per mapping: the vendor value, `→`, the canonical value, and why. Re-reads show here too (`event has no AccountId → re-read Opportunity …`), and so do values left out (`canonical_id … → (ignored)`). |
+| outcome line | `salesforce Opportunity 006Hs00000AcmeQ1AAC → APPLIED`: what the core decided for the whole change. |
+| `canonical database:` | The rows the change wrote to `canonical_record` (one table per entity type, JSON fields spread into columns), `lifecycle_state`, `identity_xref` and `identity_keys`, or `no canonical change`. |
+| `sync bookkeeping:` | The rows it wrote to `inbox`, `outbox (EVENT)`, `outbox (VENDOR_WRITE)`, `field_state`, `audit_log` and `identity_conflicts`. |
+| `dispatcher: …` | After a dispatcher run: the writes still pending and what the fake HubSpot company now holds, then a `sync bookkeeping:` part with the outbox, `field_state` and audit rows that run changed. |
+
+How to read the tables:
+
+- **`op`** says what happened to the row: `+` inserted, a `was` row followed by its `now` row for an
+  update, `-` removed. Rows the change did not touch are not printed.
+- **Columns are the real SQLite columns**, so a table can be checked with `sqlite3 pbc.db`. JSON
+  columns are spread out: `canonical_record.fields` becomes one column per field, an event's `data`
+  becomes `data.<key>`, a vendor write's fields `fields.<field>`, an audit entry's detail
+  `detail.<key>`. `field_state.written_hash` shows the first 8 characters of each hash, newest first.
+- **Timestamps show what this change did:** an inserted row shows `created_at`, an updated row
+  `updated_at`, and a column no row uses is dropped. `updated_at` moves only when content changes,
+  which is why a rejected edit or an echo leaves the canonical tables alone.
+- **Values over 32 characters are cut** with `…` in the middle. `org_…` and `deal_…` ids are 30 or 31
+  characters, so they always print whole and can be followed from table to table.
+- **Tables wrap to the terminal.** A table wider than the window continues in a table titled
+  `(continued)` that repeats `op` and the key column. `--width N` wraps at N columns and `--width 0`
+  never wraps (for `| less -S`).
 
 ## The pipeline every step goes through
 
@@ -80,18 +103,6 @@ Organization with a PBC id, a cross-reference and a domain key. HubSpot is not w
 linked there yet, and there is no lifecycle stage to send.
 
 ```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC CREATE Account"] --> A["Adapter<br/>www.acme.com → acme.com"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>CREATED org"] --> O["Ownership<br/>5 fields APPLIED"] --> L["Lifecycle<br/>no signal yet"] --> C["Commit<br/>1 event, no write"] --> D["Dispatcher"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID,O,C did
-  class L pass
-  class D,H idle
-```
-
-```mermaid
 sequenceDiagram
   autonumber
   participant SF as Salesforce
@@ -115,11 +126,11 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `CREATE` on Account `001Hs000034AcmeAAA`, replayed from `account_create.json`. | [`cmd/pbc/main.go:233-236`](../code/cmd/pbc/main.go#L233-L236) |
-| Adapter | Website `https://www.acme.com/en` is normalised to `acme.com`. Industry `Technology` becomes a canonical sector; the raw value is kept in extensions. | [`adapters/salesforce/translate.go:188-190`](../code/adapters/salesforce/translate.go#L188-L190) |
+| Vendor event | CDC `CREATE` on Account `001Hs000034AcmeAAA`, replayed from `account_create.json`. | [`cmd/pbc/main.go:658-662`](../code/cmd/pbc/main.go#L658-L662) |
+| Adapter | Website `https://www.acme.com/en` is normalised to `acme.com`. Industry `Technology` becomes a canonical sector; the raw value is kept in extensions. | [`adapters/salesforce/translate.go:205-208`](../code/adapters/salesforce/translate.go#L205-L208) |
 | Inbox | New row keyed on `(salesforce, 0004c3e1-…:1:001Hs000034AcmeAAA)`: transaction key, sequence number and record id. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | No cross-reference and no organization with domain acme.com, so `CREATED`: a new `org_…` id, its xref, its domain key and `pbc.OrganizationIdentified`. | [`core/identity.go:36-38`](../code/core/identity.go#L36-L38), [`core/identity.go:65-78`](../code/core/identity.go#L65-L78) |
-| Ownership | Five fields `APPLIED`: name, domain, industry, country and employee band. Salesforce owns the first three. | [`core/ownership.go:113-186`](../code/core/ownership.go#L113-L186) |
+| Ownership | Five fields `APPLIED`: name, domain, industry, country and employee band. Salesforce owns the first three. | [`core/ownership.go:112-185`](../code/core/ownership.go#L112-L185) |
 | Lifecycle | No marketing stage and no deal yet, so the stage stays empty: no event and nothing to send. | [`core/lifecycle.go:58-64`](../code/core/lifecycle.go#L58-L64) |
 | Commit | The audit rows and one event commit together. No vendor write: fields are only pushed to a HubSpot record the PBC has linked. | [`core/processor.go:161-168`](../code/core/processor.go#L161-L168) |
 | Dispatcher | Nothing is queued, so the demo does not run the dispatcher after this step. | |
@@ -140,6 +151,12 @@ sequenceDiagram
 > **Say it like this:** Salesforce is first, so the PBC creates Acme under its own id. HubSpot hears
 > nothing yet, because the PBC only pushes to a HubSpot record it has linked.
 
+**In `demo --verbose`:** the translation lists every mapped field (`Website "https://www.acme.com/en" →
+primaryDomain acme.com`, `NumberOfEmployees 120 → employeeBand B51_200`, …). Under `canonical
+database` all four tables have one `+` row showing only `created_at`. Under `sync bookkeeping` you
+see the `inbox` row (`ORGANIZATION_OBSERVED`, `APPLIED`), one `pbc.OrganizationIdentified` event, five
+`field_state` rows with Salesforce as their source, and six `audit_log` rows.
+
 ---
 
 ## Step 2: HubSpot links
@@ -147,17 +164,6 @@ sequenceDiagram
 **HubSpot's company links by domain, and Salesforce's name wins.** The HubSpot company joins the same
 Organization by domain. Marketing's spelling is rejected and the owner's value written back, while
 Marketing's stage counts as a signal and qualifies Acme.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>company.creation 1001"] --> A["Adapter<br/>re-read GET company"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>LINKED by domain"] --> O["Ownership<br/>name REJECTED"] --> L["Lifecycle<br/>→ SALES_QUALIFIED"] --> C["Commit<br/>1 write, 2 events"] --> D["Dispatcher<br/>POST batch/update"] --> H["HubSpot<br/>name = Acme Inc"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID,L,C,D,H did
-  class O decide
-```
 
 ```mermaid
 sequenceDiagram
@@ -187,11 +193,11 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | `company.creation` webhook `1001` for company 9001. A creation webhook carries no properties. | [`cmd/pbc/main.go:237-247`](../code/cmd/pbc/main.go#L237-L247), [`adapters/hubspot/translate.go:101-106`](../code/adapters/hubspot/translate.go#L101-L106) |
-| Adapter | Re-reads `GET /crm/v3/objects/companies/9001`: name Acme, domain acme.com, lifecyclestage salesqualifiedlead, which maps to the marketing stage `SALES_QUALIFIED`. | [`adapters/hubspot/translate.go:84-116`](../code/adapters/hubspot/translate.go#L84-L116) |
+| Vendor event | `company.creation` webhook `1001` for company 9001. A creation webhook carries no properties. | [`cmd/pbc/main.go:663-670`](../code/cmd/pbc/main.go#L663-L670), [`adapters/hubspot/translate.go:117-123`](../code/adapters/hubspot/translate.go#L117-L123) |
+| Adapter | Re-reads `GET /crm/v3/objects/companies/9001`: name Acme, domain acme.com, lifecyclestage salesqualifiedlead, which maps to the marketing stage `SALES_QUALIFIED`. | [`adapters/hubspot/translate.go:97-134`](../code/adapters/hubspot/translate.go#L97-L134) |
 | Inbox | New row keyed on `(hubspot, 1001)`. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | Company 9001 has no xref. Domain acme.com matches one organization with no HubSpot record yet, so `LINKED` and a second `pbc.OrganizationIdentified`. | [`core/identity.go:39-41`](../code/core/identity.go#L39-L41) |
-| **Ownership** | Name `Acme` is `REJECTED_NOT_OWNER`: Salesforce owns it and has a record, so `Acme Inc` is queued back. Domain is unchanged. The marketing stage is `APPLIED`, as it is within the `SALES_QUALIFIED` cap. | [`core/ownership.go:131-139`](../code/core/ownership.go#L131-L139), [`core/ownership.go:191-201`](../code/core/ownership.go#L191-L201), [`core/lifecycle.go:29-38`](../code/core/lifecycle.go#L29-L38) |
+| **Ownership** | Name `Acme` is `REJECTED_NOT_OWNER`: Salesforce owns it and has a record, so `Acme Inc` is queued back. Domain is unchanged. The marketing stage is `APPLIED`, as it is within the `SALES_QUALIFIED` cap. | [`core/ownership.go:130-138`](../code/core/ownership.go#L130-L138), [`core/ownership.go:190-200`](../code/core/ownership.go#L190-L200), [`core/lifecycle.go:29-38`](../code/core/lifecycle.go#L29-L38) |
 | Lifecycle | (none) → `SALES_QUALIFIED` from the marketing signal, published as `pbc.CustomerLifecycleChanged` under the same `trace_id` as the identify event. | [`core/lifecycle.go:58-83`](../code/core/lifecycle.go#L58-L83) |
 | Commit | One write per target: HubSpot gets `lifecycleStage=SALES_QUALIFIED, name=Acme Inc` in a single outbox row. | [`core/processor.go:181-200`](../code/core/processor.go#L181-L200) |
 | Dispatcher | `POST …/companies/batch/update` for id 9001, stamping `canonical_id`. On 200 it stores a hash of each value written, for echo detection. | [`adapters/hubspot/writer.go:57-65`](../code/adapters/hubspot/writer.go#L57-L65), [`core/dispatcher.go:99-126`](../code/core/dispatcher.go#L99-L126) |
@@ -210,6 +216,15 @@ sequenceDiagram
 > **Say it like this:** HubSpot's company joins Acme by domain. Marketing's spelling loses, because
 > Salesforce owns the name, but Marketing's stage counts: it qualifies Acme.
 
+**In `demo --verbose`:** the translation shows the creation webhook carrying no properties
+(`subscriptionType company.creation → re-read company 9001`), then `lifecyclestage "salesqualifiedlead" →
+marketingStage SALES_QUALIFIED`. Under `canonical database`, `identity_xref` gains `+ hubspot company 9001`
+and no new `canonical_record` appears: the organization's row goes from `was` to `now` with
+`lifecycleStage` and `marketingStage` set to `SALES_QUALIFIED`, and its name stays `Acme Inc`. In the
+bookkeeping, `audit_log` has the `LINKED`, `REJECTED_NOT_OWNER` and `REASSERT_QUEUED` rows, and after
+the dispatcher line the write goes from `PENDING` to `DELIVERED` and `field_state` records the hashes
+of the values written.
+
 ---
 
 ## Step 3: Deal opens
@@ -217,13 +232,6 @@ sequenceDiagram
 **An open deal moves the customer to `ACTIVE_DEAL`.** The Opportunity is recorded as a Deal under the
 same Organization. The lifecycle stage is derived again, and an open deal outranks the marketing
 stage.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC CREATE Opportunity"] --> A["Adapter<br/>Prospecting → DISCOVERY"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>CREATED deal"] --> O["Ownership<br/>5 deal fields"] --> L["Lifecycle<br/>→ ACTIVE_DEAL"] --> C["Commit<br/>1 write, 1 event"] --> D["Dispatcher<br/>delivered"] --> H["HubSpot<br/>opportunity"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  class E,A,I,ID,O,L,C,D,H did
-```
 
 ```mermaid
 sequenceDiagram
@@ -250,15 +258,15 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `CREATE` on Opportunity `006Hs00000AcmeQ1AAC` at Prospecting, with its AccountId. | [`cmd/pbc/main.go:249-255`](../code/cmd/pbc/main.go#L249-L255) |
-| Adapter | StageName Prospecting maps to `DISCOVERY`; AccountId becomes a reference to the Account. | [`adapters/salesforce/translate.go:15-16`](../code/adapters/salesforce/translate.go#L15-L16), [`adapters/salesforce/translate.go:239-241`](../code/adapters/salesforce/translate.go#L239-L241) |
+| Vendor event | CDC `CREATE` on Opportunity `006Hs00000AcmeQ1AAC` at Prospecting, with its AccountId. | [`cmd/pbc/main.go:672-679`](../code/cmd/pbc/main.go#L672-L679) |
+| Adapter | StageName Prospecting maps to `DISCOVERY`; AccountId becomes a reference to the Account. | [`adapters/salesforce/translate.go:15-16`](../code/adapters/salesforce/translate.go#L15-L16), [`adapters/salesforce/translate.go:269-272`](../code/adapters/salesforce/translate.go#L269-L272) |
 | Inbox | New row for the Opportunity's event. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | The Account resolves to the organization by xref. The Opportunity is new, so a `deal_…` id is minted with its own xref. | [`core/deal.go:19-46`](../code/core/deal.go#L19-L46) |
-| Ownership | Five deal fields `APPLIED`: name, amount, expected close, stage and outcome `OPEN`. Deals have one source here, so only staleness and no-change apply. | [`core/deal.go:105-121`](../code/core/deal.go#L105-L121) |
-| Lifecycle | An open deal justifies `ACTIVE_DEAL`. The stage is the highest of previous, marketing and deals: `ACTIVE_DEAL`, reason `DEAL_OPENED`. | [`core/lifecycle.go:42-60`](../code/core/lifecycle.go#L42-L60), [`core/deal.go:88-93`](../code/core/deal.go#L88-L93) |
+| Ownership | Five deal fields `APPLIED`: name, amount, expected close, stage and outcome `OPEN`. Deals have one source here, so only staleness and no-change apply. | [`core/deal.go:104-120`](../code/core/deal.go#L104-L120) |
+| Lifecycle | An open deal justifies `ACTIVE_DEAL`. The stage is the highest of previous, marketing and deals: `ACTIVE_DEAL`, reason `DEAL_OPENED`. | [`core/lifecycle.go:42-60`](../code/core/lifecycle.go#L42-L60), [`core/deal.go:87-92`](../code/core/deal.go#L87-L92) |
 | Commit | One write, `lifecycleStage=ACTIVE_DEAL`, and one event. | [`core/lifecycle.go:89-104`](../code/core/lifecycle.go#L89-L104) |
 | Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
-| HubSpot | lifecyclestage becomes `opportunity`. | [`adapters/hubspot/translate.go:22-23`](../code/adapters/hubspot/translate.go#L22-L23) |
+| HubSpot | lifecyclestage becomes `opportunity`. | [`adapters/hubspot/translate.go:23-24`](../code/adapters/hubspot/translate.go#L23-L24) |
 
 **Rows it leaves in SQLite**
 
@@ -274,6 +282,12 @@ sequenceDiagram
 > **Say it like this:** The deal is Salesforce's, so the PBC records it. Its effect on the customer is
 > derived: an open deal means `ACTIVE_DEAL`, and HubSpot is told.
 
+**In `demo --verbose`:** the translation maps `StageName "Prospecting" → stage DISCOVERY` and
+`IsClosed false, IsWon false → outcome OPEN`, and links the deal through `AccountId`. A new
+`canonical_record (DEAL)` table appears with one `+` row, and the organization's row moves
+`lifecycleStage` from `SALES_QUALIFIED` to `ACTIVE_DEAL`. `lifecycle_state.deals` gains the deal as
+`OPEN`.
+
 ---
 
 ## Step 4: Closed Won and a 429
@@ -282,15 +296,6 @@ sequenceDiagram
 publishing `pbc.DealWon`, and the stage moves to `CUSTOMER` under the same `trace_id`. Both commit
 before HubSpot is called. HubSpot answers 429, the write waits for Retry-After, and the second
 attempt lands.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC UPDATE Closed Won"] --> A["Adapter<br/>re-read for AccountId"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>deal by xref"] --> O["Ownership<br/>OPEN → WON, DealWon"] --> L["Lifecycle<br/>→ CUSTOMER"] --> C["Commit<br/>1 write, 2 events"] --> D["Dispatcher<br/>429, retry in 1 s"] --> H["HubSpot<br/>customer"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  class E,A,I,ID,O,L,C,H did
-  class D decide
-```
 
 ```mermaid
 sequenceDiagram
@@ -323,14 +328,14 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `UPDATE` carrying only what changed: StageName Closed Won, IsWon, IsClosed, Probability, CloseDate. No AccountId. The demo has the fake HubSpot answer the next request with 429, Retry-After: 1. | [`cmd/pbc/main.go:257-266`](../code/cmd/pbc/main.go#L257-L266) |
-| Adapter | AccountId is missing, so the adapter re-reads the Opportunity from Salesforce for context. | [`adapters/salesforce/translate.go:229-238`](../code/adapters/salesforce/translate.go#L229-L238) |
+| Vendor event | CDC `UPDATE` carrying only what changed: StageName Closed Won, IsWon, IsClosed, Probability, CloseDate. No AccountId. The demo has the fake HubSpot answer the next request with 429, Retry-After: 1. | [`cmd/pbc/main.go:681-691`](../code/cmd/pbc/main.go#L681-L691) |
+| Adapter | AccountId is missing, so the adapter re-reads the Opportunity from Salesforce for context. | [`adapters/salesforce/translate.go:258-268`](../code/adapters/salesforce/translate.go#L258-L268) |
 | Inbox | New row for the closed-won event. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | The deal is known by xref; its organization comes from AccountId. | [`core/deal.go:14-23`](../code/core/deal.go#L14-L23) |
-| Ownership | Three fields `APPLIED`: stage `CLOSED`, outcome `WON`, closedOn 2026-12-09. The outcome moved from `OPEN` to `WON`, so `pbc.DealWon` is published with amount GBP 48,000.00. | [`core/deal.go:126-149`](../code/core/deal.go#L126-L149) |
-| Lifecycle | A won deal justifies `CUSTOMER`: `ACTIVE_DEAL` → `CUSTOMER`, reason `DEAL_WON`. Its event shares the DealWon `trace_id`. | [`core/deal.go:78-98`](../code/core/deal.go#L78-L98), [`core/processor.go:48`](../code/core/processor.go#L48) |
+| Ownership | Three fields `APPLIED`: stage `CLOSED`, outcome `WON`, closedOn 2026-12-09. The outcome moved from `OPEN` to `WON`, so `pbc.DealWon` is published with amount GBP 48,000.00. | [`core/deal.go:125-148`](../code/core/deal.go#L125-L148) |
+| Lifecycle | A won deal justifies `CUSTOMER`: `ACTIVE_DEAL` → `CUSTOMER`, reason `DEAL_WON`. Its event shares the DealWon `trace_id`. | [`core/deal.go:77-97`](../code/core/deal.go#L77-L97), [`core/processor.go:48`](../code/core/processor.go#L48) |
 | Commit | `lifecycleStage=CUSTOMER` queued; both events committed before any HubSpot call. | [`core/processor.go:41-53`](../code/core/processor.go#L41-L53) |
-| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:114-115`](../code/adapters/hubspot/writer.go#L114-L115), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:85-92`](../code/core/dispatcher.go#L85-L92), [`cmd/pbc/main.go:267-271`](../code/cmd/pbc/main.go#L267-L271) |
+| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:114-115`](../code/adapters/hubspot/writer.go#L114-L115), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:85-92`](../code/core/dispatcher.go#L85-L92), [`cmd/pbc/main.go:693-697`](../code/cmd/pbc/main.go#L693-L697) |
 | HubSpot | lifecyclestage becomes `customer`. | |
 
 **Rows it leaves in SQLite**
@@ -346,6 +351,13 @@ sequenceDiagram
 > **Say it like this:** Closed Won is the moment Acme becomes a customer. The PBC decided and committed
 > that before HubSpot pushed back, so the 429 delays the delivery but cannot lose it.
 
+**In `demo --verbose`:** the translation starts with `event has no AccountId → re-read Opportunity`.
+Every change shows as `was`/`now`: the deal's `stage`, `outcome` and `closedOn`, the organization's
+`lifecycleStage` `ACTIVE_DEAL → CUSTOMER`, and `lifecycle_state.deals` `OPEN → WON`. `outbox (EVENT)`
+gets two `+` rows, `pbc.DealWon` and `pbc.CustomerLifecycleChanged`, with the same `trace_id`. The first
+dispatcher run leaves the write `PENDING` with `attempts 1` and `last_error hubspot 429: …`; after the
+wait, the second shows it `DELIVERED` on attempt 2.
+
 ---
 
 ## Step 5: Redelivery
@@ -353,19 +365,6 @@ sequenceDiagram
 **The same event again stops at the inbox.** Salesforce delivers at least once. The redelivered event
 translates to the same source event id, the inbox's unique key refuses it, and nothing after the
 inbox runs.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>same event again"] --> A["Adapter<br/>same source event id"] --> I["Inbox<br/>key exists: DUPLICATE"] --> ID["Identity"] --> O["Ownership"] --> L["Lifecycle"] --> C["Commit<br/>1 audit row only"] --> D["Dispatcher"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A did
-  class I decide
-  class C pass
-  class ID,O,L,D,H idle
-```
 
 ```mermaid
 sequenceDiagram
@@ -389,8 +388,8 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | The same closed-won event, as Salesforce may redeliver it. | [`cmd/pbc/main.go:273-276`](../code/cmd/pbc/main.go#L273-L276) |
-| Adapter | Translated again, re-read included, to the same source event id `0007a1b2-…:1:006Hs00000AcmeQ1AAC`. | [`adapters/salesforce/translate.go:102-111`](../code/adapters/salesforce/translate.go#L102-L111) |
+| Vendor event | The same closed-won event, as Salesforce may redeliver it. | [`cmd/pbc/main.go:699-703`](../code/cmd/pbc/main.go#L699-L703) |
+| Adapter | Translated again, re-read included, to the same source event id `0007a1b2-…:1:006Hs00000AcmeQ1AAC`. | [`adapters/salesforce/translate.go:112-121`](../code/adapters/salesforce/translate.go#L112-L121) |
 | **Inbox** | `INSERT … ON CONFLICT (source, source_event_id) DO NOTHING` inserts nothing, so the change is a `DUPLICATE` and processing stops. | [`store/inbox.go:31`](../code/store/inbox.go#L31), [`core/processor.go:93-98`](../code/core/processor.go#L93-L98) |
 | Identity, Ownership, Lifecycle | Not reached. | |
 | Commit | Only one audit row, on the deal: "this delivery was already processed". | [`core/processor.go:98`](../code/core/processor.go#L98) |
@@ -410,6 +409,10 @@ organization's.
 > **Say it like this:** Salesforce may deliver the same event twice. The inbox key makes the second one
 > a no-op: no second DealWon and no second write.
 
+**In `demo --verbose`:** the translation is identical to step 4's, re-read included, and ends at
+the same `sourceEventId`. The parts then say it all: `canonical database: no canonical change`, and the
+only bookkeeping row is one `+` in `audit_log`. There is no `inbox` row, because the key already exists.
+
 ---
 
 ## Step 6: Rename rejected
@@ -417,17 +420,6 @@ organization's.
 **A person renames the company in HubSpot, and the owner's name returns.** This edit comes from a
 person, not from the PBC. Salesforce owns the name, so the edit is rejected, the reason is written to
 the audit trail, and Acme Inc is written back to HubSpot.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>propertyChange name"] --> A["Adapter<br/>origin OTHER"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>linked by xref"] --> O["Ownership<br/>REJECTED_NOT_OWNER"] --> L["Lifecycle<br/>no change"] --> C["Commit<br/>1 write, no event"] --> D["Dispatcher<br/>delivered"] --> H["HubSpot<br/>name = Acme Inc"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  class E,A,I,ID,C,D,H did
-  class O decide
-  class L pass
-```
 
 ```mermaid
 sequenceDiagram
@@ -454,11 +446,11 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | The demo sets the name to ACME!! in the fake HubSpot, then replays `company.propertyChange` webhook 1003 with `changeSource CRM_UI`. | [`cmd/pbc/main.go:278-291`](../code/cmd/pbc/main.go#L278-L291) |
-| Adapter | sourceId `userId:7812345` is not the PBC's app (`integration:4242`), so the origin is `OTHER`: a person made this edit. | [`adapters/hubspot/translate.go:96-98`](../code/adapters/hubspot/translate.go#L96-L98) |
+| Vendor event | The demo sets the name to ACME!! in the fake HubSpot, then replays `company.propertyChange` webhook 1003 with `changeSource CRM_UI`. | [`cmd/pbc/main.go:705-715`](../code/cmd/pbc/main.go#L705-L715) |
+| Adapter | sourceId `userId:7812345` is not the PBC's app (`integration:4242`), so the origin is `OTHER`: a person made this edit. | [`adapters/hubspot/translate.go:109-111`](../code/adapters/hubspot/translate.go#L109-L111) |
 | Inbox | New row keyed on `(hubspot, 1003)`. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | Company 9001 is already linked to the organization. | [`core/identity.go:18-20`](../code/core/identity.go#L18-L20) |
-| **Ownership** | Salesforce owns name and has a record, so `REJECTED_NOT_OWNER`. HubSpot receives name, so the owner's `Acme Inc` is queued back. | [`core/ownership.go:131-139`](../code/core/ownership.go#L131-L139), [`core/ownership.go:191-201`](../code/core/ownership.go#L191-L201) |
+| **Ownership** | Salesforce owns name and has a record, so `REJECTED_NOT_OWNER`. HubSpot receives name, so the owner's `Acme Inc` is queued back. | [`core/ownership.go:130-138`](../code/core/ownership.go#L130-L138), [`core/ownership.go:190-200`](../code/core/ownership.go#L190-L200) |
 | Lifecycle | No stage in this change: the stage stays `CUSTOMER` and no event is published. | [`core/lifecycle.go:62-64`](../code/core/lifecycle.go#L62-L64) |
 | Commit | One write, `name=Acme Inc`. No event, since nothing canonical changed. | [`core/processor.go:181-200`](../code/core/processor.go#L181-L200) |
 | Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
@@ -476,6 +468,12 @@ sequenceDiagram
 > **Say it like this:** Marketing cannot rename the customer in HubSpot, because Salesforce owns the
 > name. The PBC puts it back, and the audit trail says why.
 
+**In `demo --verbose`:** the translation is one line, `name "ACME!!" → name "ACME!!"`: the adapter
+passes the edit on, and rejecting it is the core's decision. `canonical database: no canonical
+change`. The bookkeeping shows the `inbox` row, the `audit_log` rows `REJECTED_NOT_OWNER`,
+`REASSERT_QUEUED` and `WRITE_QUEUED`, and a `+` write with `fields.name Acme Inc` that the dispatcher
+then marks `DELIVERED`.
+
 ---
 
 ## Step 7: Echoes dropped
@@ -487,19 +485,6 @@ ping-pong.
 There are five webhooks, not six: in step 2 HubSpot already showed salesqualifiedlead, so that part
 of the write changed nothing and sent nothing back. The order of the five outcome lines changes
 between runs, because the fake HubSpot applies properties in no fixed order.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>5 echo webhooks"] --> A["Adapter<br/>origin PBC"] --> I["Inbox<br/>5 rows"] --> ID["Identity<br/>linked by xref"] --> O["Ownership<br/>SKIPPED_ECHO"] --> L["Lifecycle<br/>nothing to derive"] --> C["Commit<br/>audit rows only"] --> D["Dispatcher<br/>nothing due"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID did
-  class O decide
-  class L,C pass
-  class D,H idle
-```
 
 ```mermaid
 sequenceDiagram
@@ -524,11 +509,11 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | Five webhooks, one per property the PBC changed: canonical_id and name in step 2, the stage in steps 3 and 4, the name in step 6. | [`cmd/pbc/main.go:293-299`](../code/cmd/pbc/main.go#L293-L299), [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
-| Adapter | Each carries sourceId `integration:4242`, so the origin is `PBC`. | [`adapters/hubspot/translate.go:96-98`](../code/adapters/hubspot/translate.go#L96-L98) |
+| Vendor event | Five webhooks, one per property the PBC changed: canonical_id and name in step 2, the stage in steps 3 and 4, the name in step 6. | [`cmd/pbc/main.go:717-724`](../code/cmd/pbc/main.go#L717-L724), [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
+| Adapter | Each carries sourceId `integration:4242`, so the origin is `PBC`. | [`adapters/hubspot/translate.go:109-111`](../code/adapters/hubspot/translate.go#L109-L111) |
 | Inbox | Five new rows. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | Company 9001 is linked by xref. | [`core/identity.go:18-20`](../code/core/identity.go#L18-L20) |
-| **Ownership** | The origin is `PBC` and the value's hash is one of the last 8 the PBC wrote to that field, so `SKIPPED_ECHO`. An inbound stage is compared with what was written as lifecycleStage. The canonical_id change maps to no canonical field: `SKIPPED_NO_CHANGE`. | [`core/ownership.go:79-98`](../code/core/ownership.go#L79-L98), [`core/decisions.go:56-61`](../code/core/decisions.go#L56-L61), [`store/state.go:25`](../code/store/state.go#L25) |
+| **Ownership** | The origin is `PBC` and the value's hash is one of the last 8 the PBC wrote to that field, so `SKIPPED_ECHO`. An inbound stage is compared with what was written as lifecycleStage. The canonical_id change maps to no canonical field: `SKIPPED_NO_CHANGE`. | [`core/ownership.go:78-97`](../code/core/ownership.go#L78-L97), [`core/decisions.go:56-61`](../code/core/decisions.go#L56-L61), [`store/state.go:25`](../code/store/state.go#L25) |
 | Lifecycle | Echoes stop before it. The canonical_id change passes through with nothing to derive. | |
 | Commit | Audit rows only. With no write queued, HubSpot has nothing to send back: the loop ends. | |
 | Dispatcher, HubSpot | Nothing due; unchanged at Acme Inc, customer. | |
@@ -543,6 +528,11 @@ sequenceDiagram
 
 > **Say it like this:** Every write the PBC makes comes back as a webhook. It recognises its own values
 > and drops them, so the two systems never ping-pong.
+
+**In `demo --verbose`:** five changes, each with its own webhook, translation and outcome. Each
+echo prints `canonical database: no canonical change` and just an `inbox` row and one `SKIPPED_ECHO`
+audit row; the `canonical_id` change translates to `(ignored)` and leaves only its `inbox` row. The
+closing dispatcher line has no table under it: nothing was queued, so the loop ends here.
 
 ---
 

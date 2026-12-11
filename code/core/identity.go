@@ -63,11 +63,11 @@ func (r *run) resolveOrganization(domain string) (id string, parked bool, err er
 }
 
 func (r *run) identify(id, domain, how, reason string) error {
-	if err := r.tx.PutXref(id, canonical.EntityOrganization, r.c.Subject); err != nil {
+	if err := r.tx.PutXref(id, canonical.EntityOrganization, r.c.Subject, r.now); err != nil {
 		return err
 	}
 	if domain != "" {
-		if err := r.tx.PutKey(id, "domain", domain); err != nil {
+		if err := r.tx.PutKey(id, "domain", domain, r.now); err != nil {
 			return err
 		}
 	}

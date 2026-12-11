@@ -35,7 +35,50 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
+	if err := addTimestampColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// timestampTables are the canonical tables that record when each row was
+// created and last updated, in epoch milliseconds.
+var timestampTables = []string{"canonical_record", "lifecycle_state", "identity_xref", "identity_keys"}
+
+// addTimestampColumns brings a database made before created_at and
+// updated_at existed up to date. CREATE TABLE IF NOT EXISTS leaves an
+// existing table alone, so the columns are added here; rows that predate
+// them get 0, which reads as "unknown".
+func addTimestampColumns(db *sql.DB) error {
+	for _, table := range timestampTables {
+		have := map[string]bool{}
+		rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			have[name] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, col := range []string{"created_at", "updated_at"} {
+			if have[col] {
+				continue
+			}
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Close closes the database.

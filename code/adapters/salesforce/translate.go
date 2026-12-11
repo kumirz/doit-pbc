@@ -49,6 +49,16 @@ type Translator struct {
 	// DefaultCurrency is assumed when multi-currency is off and events carry
 	// no CurrencyIsoCode, an ambiguous mapping.
 	DefaultCurrency string
+	// Trace, when set, is told each translation step as it is made: the
+	// Salesforce value, the canonical value it became, and why. pbc demo
+	// --verbose prints these; nil costs nothing.
+	Trace func(from, to, why string)
+}
+
+func (t Translator) step(from, to, why string) {
+	if t.Trace != nil {
+		t.Trace(from, to, why)
+	}
 }
 
 // Translate maps one CDC event to one canonical change per record id.
@@ -112,6 +122,9 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 	if strings.Contains(h.ChangeOrigin, "client="+ClientName) {
 		c.Origin = canonical.OriginPBC
 	}
+	t.step("transactionKey:sequenceNumber:recordId", "sourceEventId "+c.SourceEventID, "the inbox's dedup key: a redelivery repeats it")
+	t.step(fmt.Sprintf("commitTimestamp %d", h.CommitTimestamp), "occurredAt "+c.OccurredAt.Format(time.RFC3339),
+		"for staleness: an older change cannot overwrite a newer one")
 
 	fields, present := ev.Fields, sentFields(ev)
 	if ev.isGap() {
@@ -123,6 +136,7 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 		}
 		fields, present = rec, allPresent(rec)
 		c.Note = "REFETCHED_GAP"
+		t.step("changeType "+h.ChangeType, "re-read "+h.EntityName+" "+id, "a GAP event says the record changed but carries no values")
 		if ts, ok := parseModstamp(rec["SystemModstamp"]); ok {
 			c.OccurredAt = ts
 		}
@@ -131,9 +145,11 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 	switch h.EntityName {
 	case "Account":
 		c.Kind = canonical.KindOrganizationObserved
-		c.Organization = mapAccount(fields, present, c.Extensions)
+		t.step("changeType "+h.ChangeType+" on Account", "kind "+string(c.Kind), "an Account is an Organization")
+		c.Organization = t.mapAccount(fields, present, c.Extensions)
 	case "Opportunity":
 		c.Kind = canonical.KindDealObserved
+		t.step("changeType "+h.ChangeType+" on Opportunity", "kind "+string(c.Kind), "an Opportunity is a Deal")
 		d, err := t.mapOpportunity(ctx, id, fields, present, c.Extensions)
 		if err != nil {
 			return c, err
@@ -179,47 +195,60 @@ func str(v any) (string, bool) {
 
 func ptr[T any](v T) *T { return &v }
 
-func mapAccount(f map[string]any, sent map[string]bool, ext canonical.Extensions) *canonical.OrganizationPatch {
+func (t Translator) mapAccount(f map[string]any, sent map[string]bool, ext canonical.Extensions) *canonical.OrganizationPatch {
 	p := &canonical.OrganizationPatch{}
 	if sent["Name"] {
 		s, _ := str(f["Name"])
 		p.Name = ptr(s)
+		t.step(fmt.Sprintf("Name %q", s), fmt.Sprintf("name %q", s), "copied as is")
 	}
 	if sent["Website"] {
 		raw, _ := str(f["Website"])
+		from := fmt.Sprintf("Website %q", raw)
 		if d, ok := canonical.NormalizeDomain(raw); ok {
 			p.PrimaryDomain = ptr(d)
+			t.step(from, "primaryDomain "+d, "normalised: scheme, www. and path dropped; this is the identity match key")
 		} else if raw == "" {
 			p.PrimaryDomain = ptr("") // nulled: cleared
+			t.step(from, "primaryDomain cleared", "the field was nulled")
 		} else {
 			ext.Set(System, "website", raw) // free-mail or unparseable: never a key
+			t.step(from, "extensions.salesforce.website", "free-mail or unparseable: kept, never used as a match key")
 		}
 	}
 	if sent["Industry"] {
 		raw, _ := str(f["Industry"])
+		from := fmt.Sprintf("Industry %q", raw)
 		if raw == "" {
 			p.IndustrySector = ptr(canonical.IndustrySector(""))
+			t.step(from, "industrySector cleared", "the field was nulled")
 		} else {
 			sector, ok := industryMap[raw]
+			why := "picklist mapped to a sector (lossy); raw value kept in extensions.salesforce.industry"
 			if !ok {
 				sector = canonical.SectorOther
+				why = "not in the picklist map, so OTHER; raw value kept in extensions.salesforce.industry"
 			}
 			p.IndustrySector = ptr(sector)
 			ext.Set(System, "industry", raw)
+			t.step(from, "industrySector "+string(sector), why)
 		}
 	}
 	if sent["NumberOfEmployees"] {
 		if n, ok := f["NumberOfEmployees"].(float64); ok {
 			if band, ok := canonical.BandFor(int(n)); ok {
 				p.EmployeeBand = ptr(band)
+				t.step(fmt.Sprintf("NumberOfEmployees %v", n), "employeeBand "+string(band), "a headcount becomes a band")
 			}
 		} else if f["NumberOfEmployees"] == nil {
 			p.EmployeeBand = ptr(canonical.EmployeeBand(""))
+			t.step("NumberOfEmployees null", "employeeBand cleared", "the field was nulled")
 		}
 	}
 	if sent["BillingCountryCode"] {
 		s, _ := str(f["BillingCountryCode"])
 		p.CountryCode = ptr(strings.ToUpper(s))
+		t.step(fmt.Sprintf("BillingCountryCode %q", s), "countryCode "+strings.ToUpper(s), "ISO 3166 alpha-2, upper-cased")
 	}
 	return p
 }
@@ -230,6 +259,7 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 	// say how to read CloseDate) are usually absent. Re-read for context.
 	ctxFields := f
 	if _, ok := str(f["AccountId"]); !ok {
+		t.step("event has no AccountId", "re-read Opportunity "+id, "an UPDATE carries only the changed fields")
 		rec, err := t.Reader.Get(ctx, "Opportunity", id)
 		if err != nil {
 			return nil, fmt.Errorf("salesforce: re-read Opportunity %s for AccountId: %w", id, err)
@@ -238,19 +268,24 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 	}
 	if acct, ok := str(ctxFields["AccountId"]); ok && acct != "" {
 		d.OrganizationRef = &canonical.ExternalRef{System: System, ObjectType: "Account", ExternalID: acct}
+		t.step(fmt.Sprintf("AccountId %q", acct), "organizationRef salesforce/Account/"+acct, "links the deal to its organization")
 	}
 	if sent["Name"] {
 		s, _ := str(f["Name"])
 		d.Name = ptr(s)
+		t.step(fmt.Sprintf("Name %q", s), fmt.Sprintf("name %q", s), "copied as is")
 	}
 	if sent["StageName"] {
 		label, _ := str(f["StageName"])
 		stage, ok := stageMap[label]
+		why := "ten Salesforce stages collapse into six; label kept in extensions.salesforce.stageLabel"
 		if !ok {
 			stage = canonical.DealUnclassified
+			why = "not a known stage, so UNCLASSIFIED; label kept in extensions.salesforce.stageLabel"
 		}
 		d.Stage = ptr(stage)
 		ext.Set(System, "stageLabel", label)
+		t.step(fmt.Sprintf("StageName %q", label), "stage "+string(stage), why)
 	}
 	// Outcome comes from the flags, never the label, so renamed or custom
 	// stages still give the right outcome.
@@ -267,6 +302,8 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 	}
 	if sent["IsClosed"] || sent["IsWon"] {
 		d.Outcome = ptr(outcome(whole))
+		t.step(fmt.Sprintf("IsClosed %v, IsWon %v", whole["IsClosed"], whole["IsWon"]), "outcome "+string(*d.Outcome),
+			"from the flags, never the stage label, so renamed stages still work")
 	}
 	if sent["Amount"] {
 		if amt, ok := f["Amount"].(float64); ok {
@@ -276,16 +313,24 @@ func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]
 			}
 			scale := math.Pow10(canonical.MinorUnitExponent(cur))
 			d.Amount = &canonical.Money{Currency: cur, MinorUnits: int64(math.Round(amt * scale))}
+			why := fmt.Sprintf("integer minor units, %d decimal place(s) for %s", canonical.MinorUnitExponent(cur), cur)
+			if c, _ := str(f["CurrencyIsoCode"]); c == "" {
+				why += "; no CurrencyIsoCode, so the default currency is assumed"
+			}
+			t.step(fmt.Sprintf("Amount %v %s", amt, cur), fmt.Sprintf("amount %s %d", cur, d.Amount.MinorUnits), why)
 		}
 	}
 	if sent["CloseDate"] {
 		// One Salesforce field means "expected" while open and "actual" once
 		// closed: split it by the record's state.
 		if date, ok := closeDate(f["CloseDate"]); ok {
+			from := fmt.Sprintf("CloseDate %v", f["CloseDate"])
 			if closed, _ := whole["IsClosed"].(bool); closed {
 				d.ClosedOn = ptr(date)
+				t.step(from, "closedOn "+string(date), "the deal is closed, so this is the actual close date")
 			} else {
 				d.ExpectedCloseDate = ptr(date)
+				t.step(from, "expectedCloseDate "+string(date), "the deal is open, so this is the expected close date")
 			}
 		}
 	}
