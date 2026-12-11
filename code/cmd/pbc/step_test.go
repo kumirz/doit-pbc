@@ -254,3 +254,95 @@ func TestDemoWithoutVerbosePrintsNoPayloads(t *testing.T) {
 		}
 	}
 }
+
+// gridLines returns the lines of every bordered table in out, with the
+// line before each table (its title).
+func gridLines(out string) (lines, titles []string) {
+	all := strings.Split(out, "\n")
+	for i, line := range all {
+		trimmed := strings.TrimLeft(line, " ")
+		if trimmed == "" || !strings.ContainsRune("┌│├└", []rune(trimmed)[0]) {
+			continue
+		}
+		lines = append(lines, line)
+		if strings.HasPrefix(trimmed, "┌") && i > 0 {
+			titles = append(titles, strings.TrimSpace(all[i-1]))
+		}
+	}
+	return lines, titles
+}
+
+// A table wider than the terminal wraps: the columns that do not fit go to
+// a continuation table that repeats op and the row's key column, so every
+// table line fits the width and each row can still be followed.
+func TestDemoVerboseWrapsTablesToTheWidth(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose", "--width", "150"}, nil, &out); code != 0 {
+		t.Fatalf("demo --verbose --width 150 exited %d:\n%s", code, out.String())
+	}
+	lines, titles := gridLines(out.String())
+	for _, l := range lines {
+		if w := utf8.RuneCountInString(l); w > 150 {
+			t.Errorf("table line is %d runes wide, want at most 150: %q", w, l)
+		}
+	}
+	continued := 0
+	for _, title := range titles {
+		if strings.HasSuffix(title, "(continued)") {
+			continued++
+		}
+	}
+	if continued == 0 {
+		t.Fatalf("no table wrapped into a continuation at width 150; titles: %q", titles)
+	}
+	s := out.String()
+	if !strings.Contains(s, "outbox (EVENT) (continued)") {
+		t.Errorf("the 16-column event table should wrap at width 150")
+	}
+	// Every continuation table starts with op and the same key column as
+	// the table it continues.
+	all := strings.Split(s, "\n")
+	firstCols := func(header string) string {
+		cells := strings.Split(strings.Trim(strings.TrimSpace(header), "│"), "│")
+		return strings.TrimSpace(cells[0]) + "," + strings.TrimSpace(cells[1])
+	}
+	lastKey := ""
+	for i, l := range all {
+		title := strings.TrimSpace(l)
+		if i+2 >= len(all) || !strings.HasPrefix(strings.TrimSpace(all[i+1]), "┌") {
+			continue
+		}
+		key := firstCols(all[i+2])
+		if strings.HasSuffix(title, "(continued)") && key != lastKey {
+			t.Errorf("continuation %q starts with %q, want %q as in the table it continues", title, key, lastKey)
+		}
+		lastKey = key
+	}
+}
+
+// Long values are cut to 32 characters with … in the middle, so one long
+// JSON value or event id cannot stretch a table. Canonical ids (30 or 31
+// characters) stay whole, so they can be matched across tables.
+func TestDemoVerboseTrimsLongValues(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose", "--width", "0"}, nil, &out); code != 0 {
+		t.Fatalf("demo --verbose --width 0 exited %d", code)
+	}
+	lines, _ := gridLines(out.String())
+	trimmed := false
+	for _, l := range lines {
+		for _, cell := range strings.Split(strings.Trim(strings.TrimSpace(l), "│"), "│") {
+			cell = strings.TrimSpace(cell)
+			if n := utf8.RuneCountInString(cell); n > 32 && !strings.ContainsAny(cell, "─") {
+				t.Errorf("cell is %d characters, want at most 32: %q", n, cell)
+			}
+			trimmed = trimmed || strings.Contains(cell, "…")
+		}
+	}
+	if !trimmed {
+		t.Errorf("no long value was trimmed with …")
+	}
+	if !regexp.MustCompile(`│ org_[0-9A-Z]{26} +│`).MatchString(out.String()) {
+		t.Errorf("canonical org ids should print whole")
+	}
+}

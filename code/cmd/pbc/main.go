@@ -1,9 +1,12 @@
 // Command pbc runs the Customer Identity & Lifecycle slice.
 //
-//	pbc demo    [--db pbc.db] [--step]        replay the closed-won story against fake vendors;
+//	pbc demo    [--db pbc.db] [--step] [--verbose] [--width N]
+//	                                          replay the closed-won story against fake vendors;
 //	                                          --step waits for Enter before each step;
-//	                                          --verbose prints each vendor event, the canonical
-//	                                          change the adapter made of it, and the canonical rows it touched
+//	                                          --verbose prints each vendor event, how the adapter
+//	                                          translated it, and every table row it touched;
+//	                                          --width wraps those tables to N columns (default:
+//	                                          the terminal's width; 0 never wraps)
 //	pbc history <org-id|domain> [--db pbc.db] why a record is the way it is
 //	pbc events  [--db pbc.db]                 the published event feed, one JSON envelope per line
 //	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered writes
@@ -36,7 +39,7 @@ import (
 )
 
 const usage = `usage:
-  pbc demo    [--db pbc.db] [--step] [--verbose]
+  pbc demo    [--db pbc.db] [--step] [--verbose] [--width N]
   pbc history <org-id|domain> [--db pbc.db]
   pbc events  [--db pbc.db]
   pbc parked  [--db pbc.db]
@@ -63,7 +66,8 @@ func run(args []string, in io.Reader, out io.Writer) int {
 	fs.SetOutput(out)
 	db := fs.String("db", "pbc.db", "SQLite database file")
 	step := fs.Bool("step", false, "demo: wait for Enter before each step, to present it one at a time")
-	verbose := fs.Bool("verbose", false, "demo: print each vendor event, its canonical SourceChange, and the canonical rows it created or updated")
+	verbose := fs.Bool("verbose", false, "demo: print each vendor event, how the adapter translated it, and every table row it created or updated")
+	width := fs.Int("width", -1, "demo --verbose: wrap tables to this many columns (default: the terminal's width; 0 never wraps)")
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
@@ -75,7 +79,7 @@ func run(args []string, in io.Reader, out io.Writer) int {
 		if *step {
 			pause = in
 		}
-		err = demo(ctx, *db, pause, *verbose, out)
+		err = demo(ctx, *db, pause, *verbose, *width, out)
 	case "history":
 		err = history(ctx, *db, target, out)
 	case "events":
@@ -164,7 +168,12 @@ type narrator struct {
 	a       *app.App
 	pause   *bufio.Reader
 	verbose bool
-	steps   []traceStep // translation steps of the change being ingested
+	// width is how many columns the --verbose tables may use: 0 means no
+	// limit, -1 the terminal's width, read each time tables are printed (a
+	// container's terminal is sized just after the program starts, and a
+	// presenter may resize the window between steps).
+	width int
+	steps []traceStep // translation steps of the change being ingested
 }
 
 // traceStep is one mapping an adapter made: a vendor value, the canonical
@@ -255,7 +264,11 @@ func (n *narrator) printChanges(before, after tables, quiet bool) {
 			continue
 		}
 		n.gap()
-		printDiff(n.out, p.title, p.none, lines)
+		width := n.width
+		if width < 0 {
+			width = terminalWidth(n.out)
+		}
+		printDiff(n.out, p.title, p.none, lines, width)
 	}
 }
 
@@ -413,14 +426,14 @@ func (g groupedLines) len() int { return len(g.order) }
 
 // printDiff prints one titled part: each changed table as a bordered table
 // with its real columns, or "title: none" when nothing changed.
-func printDiff(out io.Writer, title, none string, g groupedLines) {
+func printDiff(out io.Writer, title, none string, g groupedLines, width int) {
 	if g.len() == 0 {
 		fmt.Fprintf(out, "   %s: %s\n", title, none)
 		return
 	}
 	fmt.Fprintf(out, "   %s:\n", title)
 	for _, name := range g.order {
-		printGrid(out, name, g.groups[name])
+		printGrid(out, name, g.groups[name], width)
 	}
 }
 
@@ -428,7 +441,7 @@ func printDiff(out io.Writer, title, none string, g groupedLines) {
 // the union of its rows' columns, taken newest row first so an update's
 // "now" row sets the order and a column it gained is not pushed to the
 // end; a row without a column gets an empty cell.
-func printGrid(out io.Writer, title string, lines []gridLine) {
+func printGrid(out io.Writer, title string, lines []gridLine, width int) {
 	header := []string{"op"}
 	seen := map[string]bool{}
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -470,28 +483,95 @@ func printGrid(out io.Writer, title string, lines []gridLine) {
 		}
 		cells[r] = kept
 	}
-	header = cells[0]
-	widths := make([]int, len(header))
+	for _, row := range cells[1:] {
+		for i, c := range row {
+			row[i] = trimCell(c)
+		}
+	}
+	widths := make([]int, len(cells[0]))
 	for _, row := range cells {
 		for i, c := range row {
 			widths[i] = max(widths[i], utf8.RuneCountInString(c))
 		}
 	}
-	rule := func(left, mid, right string) string {
-		parts := make([]string, len(widths))
-		for i, w := range widths {
-			parts[i] = strings.Repeat("─", w+2)
+	for i, cols := range bands(widths, width) {
+		name := title
+		if i > 0 {
+			name += " (continued)"
 		}
-		return "      " + left + strings.Join(parts, mid) + right
+		printBand(out, name, cells, widths, cols)
+	}
+}
+
+// maxCell is the most characters a table cell shows. It fits a canonical
+// id (org_ or deal_ and a 26-character ULID) whole, so ids can be matched
+// across tables; longer values (vendor event ids, JSON) are cut.
+const maxCell = 32
+
+// trimCell cuts a value longer than maxCell, keeping its start and its end
+// around "…": ids and keys differ at both ends, so both are worth keeping.
+func trimCell(s string) string {
+	r := []rune(s)
+	if len(r) <= maxCell {
+		return s
+	}
+	head := (maxCell - 1) / 2
+	tail := maxCell - 1 - head
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+}
+
+// bands splits a table's columns into groups that each fit width when
+// printed. Every group starts with columns 0 and 1 (op and the row's key),
+// so a continuation can be read against the first table. width 0, or a
+// table that already fits, gives one group with every column.
+func bands(widths []int, width int) [][]int {
+	printed := func(cols []int) int {
+		n := len(indent) + 1
+		for _, c := range cols {
+			n += widths[c] + 3
+		}
+		return n
+	}
+	all := make([]int, len(widths))
+	for i := range all {
+		all[i] = i
+	}
+	if width <= 0 || len(widths) <= 2 || printed(all) <= width {
+		return [][]int{all}
+	}
+	var groups [][]int
+	cur := []int{0, 1}
+	for c := 2; c < len(widths); c++ {
+		if len(cur) > 2 && printed(append(cur[:len(cur):len(cur)], c)) > width {
+			groups = append(groups, cur)
+			cur = []int{0, 1}
+		}
+		cur = append(cur, c)
+	}
+	return append(groups, cur)
+}
+
+// indent is how far tables sit in from the left edge.
+const indent = "      "
+
+// printBand prints one bordered table: the given columns of cells, whose
+// first row is the header.
+func printBand(out io.Writer, title string, cells [][]string, widths, cols []int) {
+	rule := func(left, mid, right string) string {
+		parts := make([]string, len(cols))
+		for i, c := range cols {
+			parts[i] = strings.Repeat("─", widths[c]+2)
+		}
+		return indent + left + strings.Join(parts, mid) + right
 	}
 	line := func(row []string) string {
-		parts := make([]string, len(row))
-		for i, c := range row {
-			parts[i] = c + strings.Repeat(" ", widths[i]-utf8.RuneCountInString(c))
+		parts := make([]string, len(cols))
+		for i, c := range cols {
+			parts[i] = row[c] + strings.Repeat(" ", widths[c]-utf8.RuneCountInString(row[c]))
 		}
-		return "      │ " + strings.Join(parts, " │ ") + " │"
+		return indent + "│ " + strings.Join(parts, " │ ") + " │"
 	}
-	fmt.Fprintf(out, "\n      %s\n", title)
+	fmt.Fprintf(out, "\n%s%s\n", indent, title)
 	fmt.Fprintln(out, rule("┌", "┬", "┐"))
 	fmt.Fprintln(out, line(cells[0]))
 	fmt.Fprintln(out, rule("├", "┼", "┤"))
@@ -553,7 +633,7 @@ const (
 // demo replays the closed-won story. A non-nil pause makes it wait for a
 // line from pause before each step and before the history; verbose prints
 // each vendor event, its SourceChange and the canonical rows it touched.
-func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.Writer) error {
+func demo(ctx context.Context, db string, pause io.Reader, verbose bool, width int, out io.Writer) error {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Remove(db + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -565,7 +645,7 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 	defer a.Close()
-	n := &narrator{out: out, a: a, verbose: verbose}
+	n := &narrator{out: out, a: a, verbose: verbose, width: width}
 	if pause != nil {
 		n.pause = bufio.NewReader(pause)
 	}

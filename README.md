@@ -37,7 +37,7 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 - the sync bookkeeping rows it touched, the same way: `inbox`, `outbox` (vendor writes and published events as separate tables), `field_state`, `audit_log` and `identity_conflicts`, with JSON payloads spread into columns;
 - after each dispatcher run, the outbox rows it delivered or retried (step 4 shows HubSpot's 429 and the retry that lands).
 
-The widest tables (published events, the audit log) run to about 410 characters, so present them full-screen with a small font, or pipe through `less -S`.
+Tables fit the terminal: values longer than 32 characters are cut with `…` in the middle (canonical ids stay whole), and a table still wider than the window continues in a second table, titled `(continued)`, that repeats `op` and the row's key column. `--width N` wraps to N columns instead of the window's width, and `--width 0` never wraps (useful with `less -S`).
 
 The two flags combine: `demo --step --verbose`.
 
