@@ -27,7 +27,7 @@ Every incoming change is checked field by field:
 
 1. Stale changes: Older updates are skipped to prevent overwriting newer values.
 2. Echo detection: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
-3. Field ownership: Only the designated owner can update a field; non-owner changes are rejected, and the owner's value is restored.
+3. Field ownership: Only the designated source of truth (owner) can update a field; non-owner changes are rejected, and the owner's value is restored.
 4. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value.
 5. Lifecycle updates: Lifecycle stages are calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an identity to Customer. Conflicting later stages are flagged for manual review.
 
