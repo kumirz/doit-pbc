@@ -2,12 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.example.com/pbc/canonical/v1/event-envelope.schema.json",
   "title": "Event envelope",
-  "description": "Wraps every published event. Delivery is at least once, ordered per subject; consumers deduplicate on eventId.",
+  "description": "Wraps every published event (DESIGN §4.2). Delivery is at least once, ordered per subject; consumers deduplicate on event_id. trace_id is shared by every event one inbound change publishes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "eventId",
     "eventType",
+    "event_id",
+    "trace_id",
     "schemaVersion",
     "occurredAt",
     "subject",
@@ -15,16 +16,22 @@
     "data"
   ],
   "properties": {
-    "eventId": {
+    "eventType": {
+      "enum": [
+        "pbc.CustomerLifecycleChanged",
+        "pbc.OrganizationIdentified",
+        "pbc.IdentityConflictDetected",
+        "pbc.DealWon",
+        "pbc.DealLost"
+      ]
+    },
+    "event_id": {
       "type": "string",
       "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
     },
-    "eventType": {
-      "enum": [
-        "CustomerLifecycleChanged",
-        "OrganizationIdentified",
-        "IdentityConflictDetected"
-      ]
+    "trace_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
     },
     "schemaVersion": {
       "type": "string",
@@ -43,7 +50,11 @@
       ],
       "properties": {
         "type": {
-          "$ref": "enums.schema.json#/$defs/EntityType"
+          "enum": [
+            "Organization",
+            "Person",
+            "Deal"
+          ]
         },
         "id": {
           "type": "string"

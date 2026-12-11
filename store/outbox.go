@@ -62,7 +62,8 @@ func (t *Tx) EnqueueWrite(w canonical.OutboundWrite, now time.Time) (int64, erro
 }
 
 // EnqueueEvent publishes an event to the feed, numbered per subject.
-func (t *Tx) EnqueueEvent(eventType string, subject canonical.Subject, data any, now time.Time) (canonical.EventEnvelope, error) {
+// traceID ties together every event one inbound change publishes.
+func (t *Tx) EnqueueEvent(eventType, traceID string, subject canonical.Subject, data any, now time.Time) (canonical.EventEnvelope, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return canonical.EventEnvelope{}, err
@@ -72,7 +73,7 @@ func (t *Tx) EnqueueEvent(eventType string, subject canonical.Subject, data any,
 		return canonical.EventEnvelope{}, err
 	}
 	env := canonical.EventEnvelope{
-		EventID: ulid.Make().String(), EventType: eventType, SchemaVersion: "1.0",
+		EventID: ulid.Make().String(), TraceID: traceID, EventType: eventType, SchemaVersion: "1.0",
 		OccurredAt: now.UTC(), Subject: subject, Sequence: seq, Data: raw,
 	}
 	payload, err := json.Marshal(env)

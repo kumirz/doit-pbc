@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/pbc/canonical/v1/deal-outcome.schema.json",
+  "title": "pbc.DealWon and pbc.DealLost data",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "dealId",
+    "organizationId"
+  ],
+  "properties": {
+    "dealId": {
+      "$ref": "enums.schema.json#/$defs/DealId"
+    },
+    "organizationId": {
+      "$ref": "enums.schema.json#/$defs/OrganizationId"
+    },
+    "amount": {
+      "$ref": "enums.schema.json#/$defs/Money"
+    },
+    "closedOn": {
+      "$ref": "enums.schema.json#/$defs/Date"
+    }
+  }
+}

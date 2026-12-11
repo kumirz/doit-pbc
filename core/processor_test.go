@@ -467,3 +467,66 @@ func TestDomainKeysFollowCanonicalDomain(t *testing.T) {
 		t.Fatalf("acme.io resolves to %q, want %s", id, org)
 	}
 }
+
+func (e *env) eventsOf(eventType string) []store.EventRow {
+	var out []store.EventRow
+	for _, r := range e.events() {
+		if r.EventType == eventType {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Every event one change publishes carries the same trace_id, and the next
+// change gets a new one.
+func TestEventsFromOneChangeShareTraceID(t *testing.T) {
+	e := newEnv(t)
+	e.seedLinked()
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	e.handle(dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon))
+	won := e.eventsOf(canonical.EventDealWon)
+	lc := e.eventsOf(canonical.EventCustomerLifecycleChanged)
+	if len(won) != 1 || len(lc) == 0 {
+		t.Fatalf("got %d DealWon and %d lifecycle events", len(won), len(lc))
+	}
+	last := lc[len(lc)-1]
+	if won[0].TraceID == "" || won[0].TraceID != last.TraceID {
+		t.Fatalf("DealWon trace %q and its lifecycle event trace %q should match", won[0].TraceID, last.TraceID)
+	}
+	if prev := lc[len(lc)-2]; prev.TraceID == last.TraceID {
+		t.Fatalf("two changes share trace %q", last.TraceID)
+	}
+}
+
+// pbc.DealWon and pbc.DealLost are published once per outcome change, about
+// the Deal, with its organization, amount and close date.
+func TestDealOutcomeEvents(t *testing.T) {
+	e := newEnv(t)
+	org := e.seedLinked()
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	if n := len(e.eventsOf(canonical.EventDealWon)); n != 0 {
+		t.Fatalf("an open deal published %d DealWon", n)
+	}
+	won := dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon)
+	won.Deal.Amount = &canonical.Money{Currency: "GBP", MinorUnits: 4800000}
+	won.Deal.ClosedOn = ptr(canonical.Date("2026-12-09"))
+	out := e.handle(won)
+	again := won
+	again.SourceEventID = "sf-3-replayed"
+	e.handle(again)
+	ws := e.eventsOf(canonical.EventDealWon)
+	if len(ws) != 1 {
+		t.Fatalf("got %d DealWon, want exactly 1", len(ws))
+	}
+	var d canonical.DealOutcomeData
+	_ = json.Unmarshal(ws[0].Data, &d)
+	if ws[0].Subject.Type != canonical.EntityDeal || ws[0].Subject.ID != out.CanonicalID || string(d.DealID) != out.CanonicalID ||
+		string(d.OrganizationID) != org || d.Amount == nil || d.Amount.MinorUnits != 4800000 || d.ClosedOn == nil || *d.ClosedOn != "2026-12-09" {
+		t.Fatalf("DealWon = %+v, data %+v", ws[0].Subject, d)
+	}
+	e.handle(dealChange("sf-4", "D2", "A1", t0.Add(4*time.Minute), canonical.OutcomeLost))
+	if ls := e.eventsOf(canonical.EventDealLost); len(ls) != 1 {
+		t.Fatalf("got %d DealLost, want 1", len(ls))
+	}
+}

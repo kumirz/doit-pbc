@@ -121,7 +121,7 @@ func TestCanonicalValuesValidate(t *testing.T) {
 		Reason: canonical.LifecycleReason{Kind: "DEAL_WON", DealID: &dealID},
 	})
 	env := canonical.EventEnvelope{
-		EventID: "01JF8Z3W9Q4K7N2M5P6R8T0V1X", EventType: "CustomerLifecycleChanged", SchemaVersion: "1.0",
+		EventID: "01JF8Z3W9Q4K7N2M5P6R8T0V1X", TraceID: canonical.NewTraceID(), EventType: canonical.EventCustomerLifecycleChanged, SchemaVersion: "1.0",
 		OccurredAt: now, Subject: canonical.Subject{Type: canonical.EntityOrganization, ID: string(org.ID)},
 		Sequence: 7, Data: data,
 	}
@@ -141,5 +141,55 @@ func TestSchemaRejectsUnknownEnum(t *testing.T) {
 	}
 	if validate(t, compile(t, "organization.schema.json"), bad) == nil {
 		t.Fatal(`lifecycleStage "customer" (a vendor value) must not validate`)
+	}
+}
+
+// The envelope is the one DESIGN §4.2 publishes: pbc.-prefixed event types,
+// snake_case event_id and trace_id, and a subject type of "Organization".
+func TestEnvelopeFollowsDesignContract(t *testing.T) {
+	for _, et := range []string{canonical.EventCustomerLifecycleChanged, canonical.EventOrganizationIdentified,
+		canonical.EventIdentityConflictDetected, canonical.EventDealWon, canonical.EventDealLost} {
+		if len(et) < 5 || et[:4] != "pbc." {
+			t.Fatalf("event type %q has no pbc. prefix", et)
+		}
+	}
+	now := time.Date(2026, 12, 9, 10, 15, 2, 0, time.UTC)
+	org := canonical.NewOrganizationID(now)
+	env := canonical.EventEnvelope{
+		EventID: "01JF8Z3W9Q4K7N2M5P6R8T0V1X", TraceID: canonical.NewTraceID(), EventType: canonical.EventOrganizationIdentified,
+		SchemaVersion: "1.0", OccurredAt: now, Subject: canonical.Subject{Type: canonical.EntityOrganization, ID: string(org)},
+		Sequence: 1, Data: json.RawMessage(`{"how":"CREATED"}`),
+	}
+	b, _ := json.Marshal(env)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	if _, ok := m["event_id"]; !ok {
+		t.Fatalf("no event_id in %s", b)
+	}
+	if _, ok := m["eventId"]; ok {
+		t.Fatalf("eventId should be event_id: %s", b)
+	}
+	if tr, _ := m["trace_id"].(string); len(tr) != 22 {
+		t.Fatalf("trace_id = %q, want 22 base64url characters", m["trace_id"])
+	}
+	if typ := m["subject"].(map[string]any)["type"]; typ != "Organization" {
+		t.Fatalf("subject.type = %v, want Organization", typ)
+	}
+	if err := validate(t, compile(t, "event-envelope.schema.json"), env); err != nil {
+		t.Fatalf("envelope should validate: %v", err)
+	}
+	var back canonical.EventEnvelope
+	if err := json.Unmarshal(b, &back); err != nil || back.Subject.Type != canonical.EntityOrganization || back.TraceID != env.TraceID {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+func TestDealOutcomeDataValidates(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 15, 2, 0, time.UTC)
+	closed := canonical.Date("2026-12-09")
+	data := canonical.DealOutcomeData{DealID: canonical.NewDealID(now), OrganizationID: canonical.NewOrganizationID(now),
+		Amount: &canonical.Money{Currency: "GBP", MinorUnits: 4800000}, ClosedOn: &closed}
+	if err := validate(t, compile(t, "deal-outcome.schema.json"), data); err != nil {
+		t.Fatalf("deal outcome data should validate: %v", err)
 	}
 }

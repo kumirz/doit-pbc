@@ -53,7 +53,7 @@ func dealStage(deals map[canonical.DealID]canonical.DealOutcome) canonical.Lifec
 }
 
 // lifecycle derives the stage, forward only: max(previous, marketing
-// stage, deal stage). A change publishes CustomerLifecycleChanged and
+// stage, deal stage). A change publishes pbc.CustomerLifecycleChanged and
 // queues the new stage to every lifecycle target.
 func (r *run) lifecycle(id string, rec *store.Record, ls *store.LifecycleState, reason canonical.LifecycleReason) error {
 	prev := ls.Stage
@@ -63,9 +63,9 @@ func (r *run) lifecycle(id string, rec *store.Record, ls *store.LifecycleState, 
 		return err
 	}
 	rec.Fields[canonical.FieldLifecycleStage] = string(next)
-	if _, err := r.tx.EnqueueEvent(canonical.EventCustomerLifecycleChanged,
+	if err := r.publish(canonical.EventCustomerLifecycleChanged,
 		canonical.Subject{Type: canonical.EntityOrganization, ID: id},
-		canonical.CustomerLifecycleChangedData{PreviousStage: prev, Stage: next, Reason: reason}, r.now); err != nil {
+		canonical.CustomerLifecycleChangedData{PreviousStage: prev, Stage: next, Reason: reason}); err != nil {
 		return err
 	}
 	why := reason.Kind

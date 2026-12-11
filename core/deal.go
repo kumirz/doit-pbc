@@ -52,6 +52,7 @@ func (r *run) deal() (Outcome, error) {
 	}
 	rec.Entity = canonical.EntityDeal
 	rec.Fields[canonical.FieldOrganizationID] = orgID
+	prevOutcome := rec.Fields[canonical.FieldDealOutcome]
 	var decisions []string
 	fields := d.Fields()
 	for _, f := range sortedFields(fields) {
@@ -68,6 +69,9 @@ func (r *run) deal() (Outcome, error) {
 	}
 	rec.UpdatedAt = r.now
 	if err := r.tx.PutRecord(dealID, rec); err != nil {
+		return Outcome{}, err
+	}
+	if err := r.publishOutcome(dealID, orgID, prevOutcome, rec); err != nil {
 		return Outcome{}, err
 	}
 
@@ -114,4 +118,33 @@ func (r *run) dealField(id string, rec *store.Record, f canonical.Field, v strin
 		return "", err
 	}
 	return Applied, r.audit(id, f, Applied, "accepted from "+string(r.c.Source), nil)
+}
+
+// publishOutcome publishes pbc.DealWon or pbc.DealLost when this change
+// moved the deal's outcome to WON or LOST, once per change of outcome: a
+// redelivery or a later edit of a won deal publishes nothing.
+func (r *run) publishOutcome(dealID, orgID, prev string, rec store.Record) error {
+	now := rec.Fields[canonical.FieldDealOutcome]
+	if now == prev {
+		return nil
+	}
+	var eventType string
+	switch canonical.DealOutcome(now) {
+	case canonical.OutcomeWon:
+		eventType = canonical.EventDealWon
+	case canonical.OutcomeLost:
+		eventType = canonical.EventDealLost
+	default:
+		return nil
+	}
+	data := canonical.DealOutcomeData{DealID: canonical.DealID(dealID), OrganizationID: canonical.OrganizationID(orgID)}
+	var m canonical.Money
+	if _, err := fmt.Sscanf(rec.Fields[canonical.FieldAmount], "%s %d", &m.Currency, &m.MinorUnits); err == nil {
+		data.Amount = &m
+	}
+	if d := rec.Fields[canonical.FieldClosedOn]; d != "" {
+		closed := canonical.Date(d)
+		data.ClosedOn = &closed
+	}
+	return r.publish(eventType, canonical.Subject{Type: canonical.EntityDeal, ID: dealID}, data)
 }

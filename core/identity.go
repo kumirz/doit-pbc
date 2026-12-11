@@ -44,9 +44,9 @@ func (r *run) resolveOrganization(domain string) (id string, parked bool, err er
 	if err != nil {
 		return "", false, err
 	}
-	if _, err := r.tx.EnqueueEvent(canonical.EventIdentityConflictDetected,
+	if err := r.publish(canonical.EventIdentityConflictDetected,
 		canonical.Subject{Type: canonical.EntityOrganization, ID: candidates[0]},
-		canonical.IdentityConflictDetectedData{ConflictID: cfl, KeyType: "domain", CandidateIDs: candidates}, r.now); err != nil {
+		canonical.IdentityConflictDetectedData{ConflictID: cfl, KeyType: "domain", CandidateIDs: candidates}); err != nil {
 		return "", false, err
 	}
 	reason := fmt.Sprintf("domain %s matches %s, which already has a %s record; conflict %s needs a human",
@@ -71,8 +71,8 @@ func (r *run) identify(id, domain, how, reason string) error {
 			return err
 		}
 	}
-	if _, err := r.tx.EnqueueEvent(canonical.EventOrganizationIdentified,
-		canonical.Subject{Type: canonical.EntityOrganization, ID: id}, canonical.OrganizationIdentifiedData{How: how}, r.now); err != nil {
+	if err := r.publish(canonical.EventOrganizationIdentified,
+		canonical.Subject{Type: canonical.EntityOrganization, ID: id}, canonical.OrganizationIdentifiedData{How: how}); err != nil {
 		return err
 	}
 	return r.audit(id, "", how, reason, nil)

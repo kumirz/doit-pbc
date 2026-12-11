@@ -45,7 +45,7 @@ func (p *Processor) Handle(ctx context.Context, c canonical.SourceChange) (Outco
 	var out Outcome
 	var logs []store.AuditEntry
 	err := p.st.Tx(ctx, func(tx *store.Tx) error {
-		r := &run{p: p, tx: tx, c: c, now: p.clk.Now(), writes: map[canonical.SystemID]*canonical.OutboundWrite{}}
+		r := &run{p: p, tx: tx, c: c, now: p.clk.Now(), trace: canonical.NewTraceID(), writes: map[canonical.SystemID]*canonical.OutboundWrite{}}
 		var err error
 		out, err = r.handle()
 		logs = r.logs
@@ -67,8 +67,15 @@ type run struct {
 	tx     *store.Tx
 	c      canonical.SourceChange
 	now    time.Time
+	trace  string // shared by every event this change publishes
 	logs   []store.AuditEntry
 	writes map[canonical.SystemID]*canonical.OutboundWrite
+}
+
+// publish queues an event in this change's transaction, under its trace id.
+func (r *run) publish(eventType string, subject canonical.Subject, data any) error {
+	_, err := r.tx.EnqueueEvent(eventType, r.trace, subject, data, r.now)
+	return err
 }
 
 func (r *run) audit(id string, f canonical.Field, decision, reason string, detail map[string]any) error {

@@ -85,7 +85,7 @@ func TestEventSequencePerSubject(t *testing.T) {
 	var seqs []int64
 	err := s.Tx(ctx, func(tx *store.Tx) error {
 		for _, sub := range []canonical.Subject{a, a, b} {
-			env, err := tx.EnqueueEvent(canonical.EventOrganizationIdentified, sub, canonical.OrganizationIdentifiedData{How: "CREATED"}, t0)
+			env, err := tx.EnqueueEvent(canonical.EventOrganizationIdentified, "trace", sub, canonical.OrganizationIdentifiedData{How: "CREATED"}, t0)
 			if err != nil {
 				return err
 			}
