@@ -548,7 +548,7 @@ sequenceDiagram
 
 ## Inspecting the result
 
-The demo writes `pbc.db` in the current folder and rebuilds it on every run. Afterwards, still in `code/`:
+The demo writes `pbc.db` in the current folder and rebuilds it on every run. Without Go, every command below has a Docker form in the [README](../README.md#run-it). Afterwards, still in `code/`:
 
 ```sh
 go run ./cmd/pbc history acme.com   # every decision about the organization, with its reason

@@ -13,11 +13,14 @@ The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it,
 
 ## Run it
 
-The Go commands run from `code/`:
+The same commands work two ways. Pick one.
+
+**With Go 1.24**, from `code/`:
 
 ```sh
 cd code
 go test ./...                       # every package, about 3 seconds
+go test -v ./e2e                    # the closed-won end-to-end suite, test by test
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
 go run ./cmd/pbc events             # the published event feed, one JSON envelope per line
@@ -26,13 +29,31 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 
 `demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file.
 
-Or without Go installed, with Docker (a 21 MB static image; the database lives on a volume):
+**With Docker only**, from the repo root, line for line the same:
 
 ```sh
-docker compose up                         # the demo, from the repo root
-docker compose run --rm pbc history acme.com   # likewise events, parked
-docker compose run --rm test              # every test
+docker compose run --rm test                         # go test ./...
+docker compose run --rm test go test -v ./e2e        # go test -v ./e2e
+docker compose run --rm pbc demo                     # go run ./cmd/pbc demo  (docker compose up does the same)
+docker compose run --rm pbc history acme.com         # go run ./cmd/pbc history acme.com
+docker compose run --rm pbc events                   # go run ./cmd/pbc events
+docker compose run --rm pbc parked                   # go run ./cmd/pbc parked
 ```
+
+- **`pbc`** is a 21 MB distroless image of the binary. Its database lives on the `pbc-data` volume, so `history`, `events` and `parked` read what the last `demo` wrote. `docker compose down -v` deletes the volume.
+- **`test`** is the build stage, with Go and the source. Any `go test` command from `code/` runs there as `docker compose run --rm test go test …`, including the targeted runs in the walkthrough.
+- **No `sqlite3` in Docker:** the runtime image has no shell or `sqlite3`, so the walkthrough's table queries need the Go route and a local `sqlite3`.
+
+## Demo walkthrough
+
+[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's seven steps underneath. For every step it has:
+
+- a flow diagram of the pipeline stages it touched;
+- a swimlane (sequence) diagram of Salesforce, adapters, core, SQLite, dispatcher and HubSpot, with the core's one transaction shaded;
+- a stage-by-stage table linking to the exact lines of code;
+- the rows the step leaves in SQLite.
+
+Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `REJECTED_NOT_OWNER`, `SKIPPED_ECHO`) comes out as it does.
 
 ## What is built (the brief's Part B)
 
