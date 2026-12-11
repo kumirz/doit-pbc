@@ -1,0 +1,3 @@
+{"eventId": 1103, "subscriptionId": 2716224, "portalId": 62515, "appId": 4242, "occurredAt": 1796814000000,
+ "subscriptionType": "company.propertyChange", "attemptNumber": 0, "objectId": 9002,
+ "propertyName": "name", "propertyValue": "Globex!!", "changeSource": "CRM_UI", "sourceId": "userId:7812345"}

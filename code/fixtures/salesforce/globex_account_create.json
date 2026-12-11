@@ -1,0 +1,21 @@
+{
+  "ChangeEventHeader": {
+    "entityName": "Account",
+    "recordIds": ["001Hs000034GlobAAA"],
+    "changeType": "CREATE",
+    "changeOrigin": "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/",
+    "transactionKey": "1a7d2c94-5e3b-4f60-9b1c-2d3e4f5a6b70",
+    "sequenceNumber": 1,
+    "commitTimestamp": 1796813700000,
+    "commitNumber": 10988163851877,
+    "commitUser": "005Hs00000SalesRepA",
+    "changedFields": [],
+    "nulledFields": [],
+    "diffFields": []
+  },
+  "Name": "Globex Corporation",
+  "Website": "https://globex.com",
+  "OwnerId": "005Hs00000SalesRepA",
+  "CreatedDate": 1796813700000,
+  "LastModifiedDate": 1796813700000
+}
