@@ -385,3 +385,50 @@ func TestOpenAddsTimestampColumnsToAnOldDatabase(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdatedAtMovesOnlyWhenContentChanges rewrites a record and a
+// lifecycle with the same content, then with new content: updated_at says
+// when the row last changed, not when it was last written.
+func TestUpdatedAtMovesOnlyWhenContentChanges(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	rec := func(name string) store.Record {
+		return store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{"name": name}}
+	}
+	put := func(at time.Time, name string, stage canonical.LifecycleStage) {
+		t.Helper()
+		if err := s.Tx(ctx, func(tx *store.Tx) error {
+			if err := tx.PutRecord("org_1", rec(name), at); err != nil {
+				return err
+			}
+			return tx.PutLifecycle("org_1", store.LifecycleState{Stage: stage}, at)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updated := func() map[string]string {
+		t.Helper()
+		rows, err := s.CanonicalRows(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, r := range rows {
+			got[r.Table] = r.Cols["updated_at"]
+		}
+		return got
+	}
+	put(t0, "Acme", "PROSPECT")
+	put(t0.Add(time.Hour), "Acme", "PROSPECT") // same content
+	for table, at := range updated() {
+		if at != "2026-12-09T10:00:00.000Z" {
+			t.Errorf("%s: rewriting the same content moved updated_at to %s", table, at)
+		}
+	}
+	put(t0.Add(2*time.Hour), "Acme Inc", "CUSTOMER") // new content
+	for table, at := range updated() {
+		if at != "2026-12-09T12:00:00.000Z" {
+			t.Errorf("%s: a real change left updated_at at %s", table, at)
+		}
+	}
+}

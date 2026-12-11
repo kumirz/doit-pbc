@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -102,7 +103,8 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose"}, nil, &out); code != 0 {
 		t.Fatalf("demo --verbose exited %d:\n%s", code, out.String())
 	}
-	s := steps(strings.Join(strings.Fields(out.String()), " "))
+	// The leading space lets step 1, which now opens the output, match " 1. ".
+	s := steps(" " + strings.Join(strings.Fields(out.String()), " "))
 	checks := []struct {
 		step int
 		want []string
@@ -119,12 +121,20 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 		{3, []string{"canonical_record (DEAL)", "│ + │ deal_", "│ Acme - Platform 2027 │", "ACTIVE_DEAL"}},
 		{4, []string{"event has no AccountId → re-read Opportunity 006Hs00000AcmeQ1AAC", "IsClosed true, IsWon true → outcome WON"}},
 		{5, []string{"vendor event", "no canonical change"}},
+		{6, []string{"REJECTED_NOT_OWNER", "no canonical change"}},
 	}
 	for _, c := range checks {
 		for _, w := range c.want {
 			if !strings.Contains(s[c.step], w) {
 				t.Errorf("step %d lacks %q:\n%s", c.step, w, s[c.step])
 			}
+		}
+	}
+	// A rejected edit and the echoes change nothing, so no row may appear
+	// as updated: rewriting the same content is not a change.
+	for _, step := range []int{6, 7} {
+		if strings.Contains(s[step], "│ was │") {
+			t.Errorf("step %d shows a canonical row as updated, though it changes nothing:\n%s", step, s[step])
 		}
 	}
 	// A new row shows when it was created; an updated row when it was
@@ -166,6 +176,47 @@ func TestDemoVerboseTablesAreAligned(t *testing.T) {
 	}
 	if tables < 10 {
 		t.Errorf("found %d tables in demo --verbose, want one per changed SQLite table (at least 10)", tables)
+	}
+}
+
+func TestDemoVerboseSeparatesEachPart(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--verbose"}, nil, &out); code != 0 {
+		t.Fatalf("demo --verbose exited %d", code)
+	}
+	outcome := regexp.MustCompile(`^   \S+ +\S+ +\S+ +→ [A-Z_]+$`)
+	table := regexp.MustCompile(`^      (canonical_record|lifecycle_state|identity_xref|identity_keys)\b`)
+	lines := strings.Split(out.String(), "\n")
+	parts := 0
+	for i, l := range lines {
+		isPart := strings.HasPrefix(l, "   vendor event") || strings.HasPrefix(l, "   adapter translation") ||
+			strings.HasPrefix(l, "   canonical database") || strings.HasPrefix(l, "   dispatcher:") ||
+			strings.HasPrefix(l, "   waiting") || outcome.MatchString(l) || table.MatchString(l)
+		if !isPart {
+			continue
+		}
+		parts++
+		if i == 0 || lines[i-1] != "" {
+			t.Errorf("no blank line before %q (after %q)", l, lines[max(0, i-1)])
+		}
+	}
+	if strings.Contains(out.String(), "\n\n\n") {
+		t.Errorf("demo --verbose prints two blank lines in a row")
+	}
+	if parts < 50 {
+		t.Errorf("found %d printed parts, want every vendor event, translation, outcome, table and dispatcher line", parts)
+	}
+}
+
+func TestDemoStartsWithTheFirstStep(t *testing.T) {
+	for _, args := range [][]string{{"demo"}, {"demo", "--verbose"}} {
+		var out bytes.Buffer
+		if code := run(append(args, "--db", filepath.Join(t.TempDir(), "pbc.db")), nil, &out); code != 0 {
+			t.Fatalf("%v exited %d", args, code)
+		}
+		if first := out.String(); !strings.HasPrefix(first, "1. ") {
+			t.Errorf("%v should open with step 1, got %q", args, first[:min(80, len(first))])
+		}
 	}
 }
 

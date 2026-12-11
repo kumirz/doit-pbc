@@ -171,6 +171,14 @@ type narrator struct {
 // value it became, and why.
 type traceStep struct{ from, to, why string }
 
+// gap separates the printed parts of a step with a blank line when
+// verbose, where a step runs to dozens of lines; the plain demo stays compact.
+func (n *narrator) gap() {
+	if n.verbose {
+		fmt.Fprintln(n.out)
+	}
+}
+
 func (n *narrator) record(from, to, why string) { n.steps = append(n.steps, traceStep{from, to, why}) }
 
 // printSteps prints the adapter's translation steps, arrows aligned, and
@@ -181,6 +189,7 @@ func (n *narrator) printSteps(source canonical.SystemID) {
 		wf = max(wf, utf8.RuneCountInString(s.from))
 		wt = max(wt, utf8.RuneCountInString(s.to))
 	}
+	n.gap()
 	fmt.Fprintf(n.out, "   adapter translation (%s):\n", source)
 	for _, s := range n.steps {
 		fmt.Fprintf(n.out, "      %s%s → %s%s  %s\n", s.from, strings.Repeat(" ", wf-utf8.RuneCountInString(s.from)),
@@ -206,7 +215,10 @@ func (n *narrator) wait(next string) {
 func (n *narrator) say(format string, args ...any) {
 	n.wait(fmt.Sprintf("step %d", n.step+1))
 	n.step++
-	fmt.Fprintf(n.out, "\n%d. %s\n", n.step, fmt.Sprintf(format, args...))
+	if n.step > 1 || n.pause != nil { // a blank line between steps, not above the first
+		fmt.Fprintln(n.out)
+	}
+	fmt.Fprintf(n.out, "%d. %s\n", n.step, fmt.Sprintf(format, args...))
 }
 
 func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
@@ -223,6 +235,7 @@ func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 		if err != nil {
 			return err
 		}
+		n.gap()
 		fmt.Fprintf(n.out, "   %-10s %-11s %-20s → %s\n", c.Source, c.Subject.ObjectType, c.Subject.ExternalID, o.Status)
 		if !n.verbose {
 			return nil
@@ -231,6 +244,7 @@ func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 		if err != nil {
 			return err
 		}
+		n.gap()
 		printRowDiff(n.out, before, after)
 		return nil
 	})
@@ -243,11 +257,13 @@ func (n *narrator) vendorEvent(label string, raw []byte) {
 	if !n.verbose {
 		return
 	}
+	raw = bytes.TrimSpace(raw) // a fixture file ends with a newline
 	var b bytes.Buffer
 	if err := json.Indent(&b, raw, "      ", "  "); err != nil {
 		b.Reset()
 		b.Write(raw)
 	}
+	n.gap()
 	fmt.Fprintf(n.out, "   vendor event (%s):\n      %s\n", label, b.String())
 }
 
@@ -430,7 +446,7 @@ func printGrid(out io.Writer, title string, lines []gridLine) {
 		}
 		return "      │ " + strings.Join(parts, " │ ") + " │"
 	}
-	fmt.Fprintf(out, "      %s\n", title)
+	fmt.Fprintf(out, "\n      %s\n", title)
 	fmt.Fprintln(out, rule("┌", "┬", "┐"))
 	fmt.Fprintln(out, line(cells[0]))
 	fmt.Fprintln(out, rule("├", "┼", "┤"))
@@ -455,6 +471,7 @@ func (n *narrator) drain(ctx context.Context) error {
 		}
 	}
 	c := n.a.HS.Company(acmeCompany)
+	n.gap()
 	fmt.Fprintf(n.out, "   dispatcher: %d write(s) pending; HubSpot company %s: name=%q lifecyclestage=%s\n",
 		pending, acmeCompany, c["name"], c["lifecyclestage"])
 	return nil
@@ -498,8 +515,6 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 	a.SF.Put("Opportunity", acmeOpp, map[string]any{"AccountId": acmeAccount, "Name": "Acme - Platform 2027", "StageName": "Prospecting",
 		"IsClosed": false, "IsWon": false, "CloseDate": "2027-01-01"})
 	a.HS.PutCompany(acmeCompany, map[string]string{"name": "Acme", "domain": "acme.com", "lifecyclestage": "salesqualifiedlead"})
-	fmt.Fprintf(out, "Fake Salesforce org: Account %s \"Acme Inc\" (www.acme.com), Opportunity %s at Prospecting.\n", acmeAccount, acmeOpp)
-	fmt.Fprintf(out, "Fake HubSpot portal: company %s \"Acme\" (acme.com), lifecyclestage salesqualifiedlead.\n", acmeCompany)
 
 	n.say("Salesforce CDC: the Account is created. A new Organization is identified.")
 	if err := n.sf(ctx, "account_create.json"); err != nil {
@@ -531,6 +546,7 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 	if err := n.drain(ctx); err != nil {
 		return err
 	}
+	n.gap()
 	fmt.Fprintln(out, "   waiting 1.1s for Retry-After...")
 	time.Sleep(1100 * time.Millisecond)
 	if err := n.drain(ctx); err != nil {
