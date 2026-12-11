@@ -67,12 +67,11 @@ docker compose run --rm pbc parked                   # go run ./cmd/pbc parked
 
 ## Demo walkthrough
 
-[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's seven steps underneath. For every step it has:
+[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's seven steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
 
-- a flow diagram of the pipeline stages it touched;
 - a swimlane (sequence) diagram of Salesforce, adapters, core, SQLite, dispatcher and HubSpot, with the core's one transaction shaded;
 - a stage-by-stage table linking to the exact lines of code;
-- the rows the step leaves in SQLite.
+- the rows the step leaves in SQLite, and which of them to point at in `demo --verbose`.
 
 Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `REJECTED_NOT_OWNER`, `SKIPPED_ECHO`) comes out as it does.
 

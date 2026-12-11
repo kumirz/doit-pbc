@@ -21,21 +21,10 @@ checked against commit `76241a6` (branch `feat/demo-verbose`). Ids, trace ids an
 
 ## How to read the diagrams
 
-Each step has two diagrams:
-
-- **Flow:** the nine stages of the pipeline, coloured by what this step did at each one.
-- **Swimlane:** who talked to whom, in order. The lanes are Salesforce, the adapters, the core,
-  SQLite, the dispatcher and HubSpot. **The shaded block is one SQLite transaction:** nothing inside
-  it reaches a vendor until it commits.
-
-The flow diagrams use the same four colours throughout:
-
-| Colour | Meaning |
-| --- | --- |
-| Dark blue | Did work |
-| Pink | The step's deciding moment |
-| White, dashed border | Passed through, nothing to do |
-| Grey | Not reached |
+Each step has a **swimlane**: who talked to whom, in order. The lanes are Salesforce, the adapters,
+the core, SQLite, the dispatcher and HubSpot. **The shaded block is one SQLite transaction:** nothing
+inside it reaches a vendor until it commits. What each step did at every stage of the pipeline is in
+[Where each step stopped](#where-each-step-stopped) and in the step's stage table.
 
 ## Reading `demo --verbose`
 
@@ -114,18 +103,6 @@ Organization with a PBC id, a cross-reference and a domain key. HubSpot is not w
 linked there yet, and there is no lifecycle stage to send.
 
 ```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC CREATE Account"] --> A["Adapter<br/>www.acme.com → acme.com"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>CREATED org"] --> O["Ownership<br/>5 fields APPLIED"] --> L["Lifecycle<br/>no signal yet"] --> C["Commit<br/>1 event, no write"] --> D["Dispatcher"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID,O,C did
-  class L pass
-  class D,H idle
-```
-
-```mermaid
 sequenceDiagram
   autonumber
   participant SF as Salesforce
@@ -187,17 +164,6 @@ see the `inbox` row (`ORGANIZATION_OBSERVED`, `APPLIED`), one `pbc.OrganizationI
 **HubSpot's company links by domain, and Salesforce's name wins.** The HubSpot company joins the same
 Organization by domain. Marketing's spelling is rejected and the owner's value written back, while
 Marketing's stage counts as a signal and qualifies Acme.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>company.creation 1001"] --> A["Adapter<br/>re-read GET company"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>LINKED by domain"] --> O["Ownership<br/>name REJECTED"] --> L["Lifecycle<br/>→ SALES_QUALIFIED"] --> C["Commit<br/>1 write, 2 events"] --> D["Dispatcher<br/>POST batch/update"] --> H["HubSpot<br/>name = Acme Inc"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID,L,C,D,H did
-  class O decide
-```
 
 ```mermaid
 sequenceDiagram
@@ -268,13 +234,6 @@ same Organization. The lifecycle stage is derived again, and an open deal outran
 stage.
 
 ```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC CREATE Opportunity"] --> A["Adapter<br/>Prospecting → DISCOVERY"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>CREATED deal"] --> O["Ownership<br/>5 deal fields"] --> L["Lifecycle<br/>→ ACTIVE_DEAL"] --> C["Commit<br/>1 write, 1 event"] --> D["Dispatcher<br/>delivered"] --> H["HubSpot<br/>opportunity"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  class E,A,I,ID,O,L,C,D,H did
-```
-
-```mermaid
 sequenceDiagram
   autonumber
   participant SF as Salesforce
@@ -337,15 +296,6 @@ sequenceDiagram
 publishing `pbc.DealWon`, and the stage moves to `CUSTOMER` under the same `trace_id`. Both commit
 before HubSpot is called. HubSpot answers 429, the write waits for Retry-After, and the second
 attempt lands.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>CDC UPDATE Closed Won"] --> A["Adapter<br/>re-read for AccountId"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>deal by xref"] --> O["Ownership<br/>OPEN → WON, DealWon"] --> L["Lifecycle<br/>→ CUSTOMER"] --> C["Commit<br/>1 write, 2 events"] --> D["Dispatcher<br/>429, retry in 1 s"] --> H["HubSpot<br/>customer"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  class E,A,I,ID,O,L,C,H did
-  class D decide
-```
 
 ```mermaid
 sequenceDiagram
@@ -417,19 +367,6 @@ translates to the same source event id, the inbox's unique key refuses it, and n
 inbox runs.
 
 ```mermaid
-flowchart LR
-  E["Vendor event<br/>same event again"] --> A["Adapter<br/>same source event id"] --> I["Inbox<br/>key exists: DUPLICATE"] --> ID["Identity"] --> O["Ownership"] --> L["Lifecycle"] --> C["Commit<br/>1 audit row only"] --> D["Dispatcher"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A did
-  class I decide
-  class C pass
-  class ID,O,L,D,H idle
-```
-
-```mermaid
 sequenceDiagram
   autonumber
   participant SF as Salesforce
@@ -483,17 +420,6 @@ only bookkeeping row is one `+` in `audit_log`. There is no `inbox` row, because
 **A person renames the company in HubSpot, and the owner's name returns.** This edit comes from a
 person, not from the PBC. Salesforce owns the name, so the edit is rejected, the reason is written to
 the audit trail, and Acme Inc is written back to HubSpot.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>propertyChange name"] --> A["Adapter<br/>origin OTHER"] --> I["Inbox<br/>new key"] --> ID["Identity<br/>linked by xref"] --> O["Ownership<br/>REJECTED_NOT_OWNER"] --> L["Lifecycle<br/>no change"] --> C["Commit<br/>1 write, no event"] --> D["Dispatcher<br/>delivered"] --> H["HubSpot<br/>name = Acme Inc"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  class E,A,I,ID,C,D,H did
-  class O decide
-  class L pass
-```
 
 ```mermaid
 sequenceDiagram
@@ -559,19 +485,6 @@ ping-pong.
 There are five webhooks, not six: in step 2 HubSpot already showed salesqualifiedlead, so that part
 of the write changed nothing and sent nothing back. The order of the five outcome lines changes
 between runs, because the fake HubSpot applies properties in no fixed order.
-
-```mermaid
-flowchart LR
-  E["Vendor event<br/>5 echo webhooks"] --> A["Adapter<br/>origin PBC"] --> I["Inbox<br/>5 rows"] --> ID["Identity<br/>linked by xref"] --> O["Ownership<br/>SKIPPED_ECHO"] --> L["Lifecycle<br/>nothing to derive"] --> C["Commit<br/>audit rows only"] --> D["Dispatcher<br/>nothing due"] --> H["HubSpot"]
-  classDef did fill:#0a2540,color:#ffffff,stroke:#0a2540
-  classDef decide fill:#ff5c8a,color:#2a0712,stroke:#ff5c8a
-  classDef pass fill:#ffffff,color:#516173,stroke:#516173,stroke-dasharray:4 3
-  classDef idle fill:#eef1f4,color:#9aa7b4,stroke:#dbe3ea
-  class E,A,I,ID did
-  class O decide
-  class L,C pass
-  class D,H idle
-```
 
 ```mermaid
 sequenceDiagram
