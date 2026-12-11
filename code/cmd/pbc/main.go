@@ -212,8 +212,11 @@ func (n *narrator) wait(next string) {
 	}
 }
 
-func (n *narrator) say(format string, args ...any) {
-	n.wait(fmt.Sprintf("step %d", n.step+1))
+// say starts the next step. title is the short line the --step prompt
+// shows before it ("Press Enter for step 1: <title>"); format and args are
+// the full description printed once the step starts.
+func (n *narrator) say(title, format string, args ...any) {
+	n.wait(fmt.Sprintf("step %d: %s", n.step+1, title))
 	n.step++
 	if n.step > 1 || n.pause != nil { // a blank line between steps, not above the first
 		fmt.Fprintln(n.out)
@@ -516,11 +519,13 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		"IsClosed": false, "IsWon": false, "CloseDate": "2027-01-01"})
 	a.HS.PutCompany(acmeCompany, map[string]string{"name": "Acme", "domain": "acme.com", "lifecyclestage": "salesqualifiedlead"})
 
-	n.say("Salesforce CDC: the Account is created. A new Organization is identified.")
+	n.say("Salesforce creates the Account, and the PBC identifies a new Organization",
+		"Salesforce CDC: the Account is created. A new Organization is identified.")
 	if err := n.sf(ctx, "account_create.json"); err != nil {
 		return err
 	}
-	n.say("HubSpot webhook: Marketing's company appears. It links by domain; its name \"Acme\" loses to Salesforce's, and its stage counts as a marketing signal.")
+	n.say("Marketing's HubSpot company appears and links to it by domain",
+		"HubSpot webhook: Marketing's company appears. It links by domain; its name \"Acme\" loses to Salesforce's, and its stage counts as a marketing signal.")
 	if err := n.hsFixture(ctx, "webhook_company_creation.json"); err != nil {
 		return err
 	}
@@ -528,7 +533,8 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 
-	n.say("Salesforce CDC: an Opportunity opens. The Organization becomes ACTIVE_DEAL.")
+	n.say("An Opportunity opens in Salesforce, making the Organization ACTIVE_DEAL",
+		"Salesforce CDC: an Opportunity opens. The Organization becomes ACTIVE_DEAL.")
 	if err := n.sf(ctx, "opportunity_create.json"); err != nil {
 		return err
 	}
@@ -536,7 +542,8 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 
-	n.say("Salesforce CDC: the Opportunity is Closed Won (the event omits AccountId; the adapter re-reads it). HubSpot will answer the first write with 429, Retry-After: 1.")
+	n.say("The deal is Closed Won, so the Organization becomes a CUSTOMER; HubSpot answers 429 once",
+		"Salesforce CDC: the Opportunity is Closed Won (the event omits AccountId; the adapter re-reads it). HubSpot will answer the first write with 429, Retry-After: 1.")
 	a.SF.Put("Opportunity", acmeOpp, map[string]any{"AccountId": acmeAccount, "Name": "Acme - Platform 2027", "StageName": "Closed Won",
 		"IsClosed": true, "IsWon": true, "CloseDate": "2026-12-09"})
 	a.HS.FailNext(hubspot.Failure{Status: 429, RetryAfter: "1"})
@@ -553,12 +560,14 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 
-	n.say("Salesforce CDC redelivers the same Closed Won event (at-least-once). Nothing happens twice.")
+	n.say("Salesforce redelivers the same event, and nothing happens twice",
+		"Salesforce CDC redelivers the same Closed Won event (at-least-once). Nothing happens twice.")
 	if err := n.sf(ctx, "opportunity_closed_won.json"); err != nil {
 		return err
 	}
 
-	n.say("A marketer renames the company \"ACME!!\" in HubSpot. Salesforce owns the name: the edit is rejected and the owner's value restored.")
+	n.say("A marketer renames the company in HubSpot, and Salesforce's name wins",
+		"A marketer renames the company \"ACME!!\" in HubSpot. Salesforce owns the name: the edit is rejected and the owner's value restored.")
 	c := a.HS.Company(acmeCompany)
 	c["name"] = "ACME!!"
 	a.HS.PutCompany(acmeCompany, c)
@@ -569,7 +578,8 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 
-	n.say("HubSpot's webhooks for the PBC's own writes come back. Each is recognised as an echo and dropped.")
+	n.say("HubSpot echoes the PBC's own writes back, and each is dropped",
+		"HubSpot's webhooks for the PBC's own writes come back. Each is recognised as an echo and dropped.")
 	if err := n.hs(ctx, a.HS.Webhooks()...); err != nil {
 		return err
 	}
@@ -577,7 +587,7 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, out io.
 		return err
 	}
 
-	n.wait("the history")
+	n.wait("the history: Everything the PBC recorded about acme.com, and why")
 	id, _, err := a.Store.Resolve(ctx, "acme.com")
 	if err != nil {
 		return err

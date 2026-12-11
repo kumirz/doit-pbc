@@ -40,12 +40,16 @@ func TestDemoStepWaitsForEnterBeforeEachStep(t *testing.T) {
 		if step > 1 && !strings.Contains(screen, fmt.Sprintf("\n%d. ", step-1)) {
 			t.Errorf("waiting for step %d before step %d was shown", step, step-1)
 		}
-		if !strings.Contains(screen[strings.LastIndex(screen, "\n"):], fmt.Sprintf("Press Enter for step %d", step)) {
-			t.Errorf("the prompt before step %d does not name it; screen ends %q", step, screen[max(0, len(screen)-80):])
+		prompt := strings.TrimSpace(screen[strings.LastIndex(screen, "\n"):])
+		want := fmt.Sprintf("Press Enter for step %d: ", step)
+		if !strings.HasPrefix(prompt, want) || len(strings.TrimSpace(strings.TrimPrefix(prompt, want))) < 15 {
+			t.Errorf("the prompt before step %d should name it and say briefly what it does, got %q", step, prompt)
 		}
 	}
 	if last := kb.seen[7]; !strings.Contains(last, "\n7. ") || strings.Contains(last, "History of") {
 		t.Errorf("the last wait should come after step 7 and before the history")
+	} else if prompt := strings.TrimSpace(last[strings.LastIndex(last, "\n"):]); !strings.HasPrefix(prompt, "Press Enter for the history: ") {
+		t.Errorf("the prompt before the history should say what it shows, got %q", prompt)
 	}
 	if !strings.Contains(out.String(), "History of acme.com") {
 		t.Errorf("demo --step did not finish with the history")
