@@ -11,7 +11,7 @@ import (
 	"doit-pbc/canonical"
 )
 
-// lifecycleIn is DESIGN Appendix A.4, HubSpot to canonical. "other" is
+// lifecycleIn maps HubSpot lifecycle stages to canonical ones. "other" is
 // ambiguous and deliberately absent from both maps: it is ignored.
 var lifecycleIn = map[string]canonical.LifecycleStage{
 	"subscriber": canonical.StageSubscriber, "lead": canonical.StageProspect,
@@ -19,7 +19,7 @@ var lifecycleIn = map[string]canonical.LifecycleStage{
 	"opportunity": canonical.StageActiveDeal, "customer": canonical.StageCustomer, "evangelist": canonical.StageAdvocate,
 }
 
-// lifecycleOut is DESIGN Appendix A.4, canonical to HubSpot.
+// lifecycleOut maps canonical lifecycle stages to HubSpot's.
 var lifecycleOut = map[canonical.LifecycleStage]string{
 	canonical.StageSubscriber: "subscriber", canonical.StageProspect: "lead",
 	canonical.StageMarketingQualified: "marketingqualifiedlead", canonical.StageSalesQualified: "salesqualifiedlead",

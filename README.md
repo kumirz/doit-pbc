@@ -1,6 +1,6 @@
 # Customer Identity & Lifecycle PBC: working slice
 
-The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it, in Go 1.24 with no C compiler needed (pure-Go SQLite). What the design marks **[slice]** is built here, except the CDC replay checkpoint (listed under *Cut*).
+The design is in [DESIGN.md](DESIGN.md); this is Part B, a runnable slice of it, in Go 1.24 with no C compiler needed (pure-Go SQLite). It builds the Organization and Deal part of the design; what it leaves out is listed under *Cut for time* below.
 
 ## Run it
 
@@ -42,6 +42,6 @@ docker compose run --rm test              # every test
 
 1. **Domain identifies an Organization.** Subsidiaries, agencies and shared domains break it. The slice parks those rather than guessing, which is safe but could swamp a human queue in a messy CRM. It needs measuring against real data before go-live.
 2. **Ownership can be fixed per field.** Salesforce owns name, domain and industry; HubSpot may only fill employee band and country. For People the design goes further and switches owner on lifecycle (DESIGN §9). Sales Ops and Marketing Ops have to agree to the table, or the PBC will enforce rules nobody accepted.
-3. **The vendors behave as modelled.** The fakes follow the documentation: CDC update events without `AccountId`, GAP events, `REQUEST_LIMIT_EXCEEDED` as a 403, HubSpot's 429 with `Retry-After`, `sourceId` identifying our own writes, and the batch update and upsert endpoints. None of it has been checked against a real org or portal; DESIGN Appendix B.3 lists what to verify first.
+3. **The vendors behave as modelled.** The fakes follow the documentation: CDC update events without `AccountId`, GAP events, `REQUEST_LIMIT_EXCEEDED` as a 403, HubSpot's 429 with `Retry-After`, `sourceId` identifying our own writes, and the batch update and upsert endpoints. None of it has been checked against a real org or portal.
 
 AI tools were used; see [AI_USAGE.md](AI_USAGE.md).

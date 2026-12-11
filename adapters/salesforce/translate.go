@@ -10,7 +10,7 @@ import (
 	"doit-pbc/canonical"
 )
 
-// stageMap is DESIGN Appendix A.3: Salesforce's ten default stages collapse
+// stageMap maps StageName to DealStage (DESIGN §3.3): Salesforce's ten default stages collapse
 // into six canonical ones. The original label is always kept in extensions.
 var stageMap = map[string]canonical.DealStage{
 	"Prospecting":          canonical.DealDiscovery,
@@ -47,7 +47,7 @@ type Translator struct {
 	// GAP events (no field values) and Opportunity updates without AccountId.
 	Reader RecordReader
 	// DefaultCurrency is assumed when multi-currency is off and events carry
-	// no CurrencyIsoCode (DESIGN Appendix A.1, an ambiguous mapping).
+	// no CurrencyIsoCode, an ambiguous mapping.
 	DefaultCurrency string
 }
 
@@ -56,7 +56,8 @@ func (t Translator) Translate(ctx context.Context, ev ChangeEvent) ([]canonical.
 	h := ev.Header
 	switch h.ChangeType {
 	case "DELETE", "UNDELETE", "GAP_DELETE", "GAP_UNDELETE":
-		// Deletes and merges are designed (DESIGN §2) but not in this slice.
+		// Deletes and merges are designed (DESIGN §4.2, IdentitiesMerged and
+		// IdentityRetired) but not in this slice.
 		// Report them so the core parks them visibly instead of losing them.
 		return Unhandled(ev, canonical.KindUnsupported,
 			fmt.Sprintf("Salesforce %s of %s is not handled in this slice; resolve it by hand", h.ChangeType, h.EntityName)), nil

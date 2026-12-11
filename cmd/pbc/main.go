@@ -118,7 +118,7 @@ func events(ctx context.Context, db string, out io.Writer) error {
 	return nil
 }
 
-// parked lists what needs a person. Replay is designed (DESIGN §4) but cut
+// parked lists what needs a person. Replay is designed (DESIGN §6) but cut
 // from the slice, so this shows where each item stands and why.
 func parked(ctx context.Context, db string, out io.Writer) error {
 	st, err := store.Open(db)

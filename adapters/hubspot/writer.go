@@ -47,7 +47,7 @@ func (w Writer) Apply(ctx context.Context, ow canonical.OutboundWrite) (canonica
 			props["lifecyclestage"] = hs
 		case canonical.FieldIndustrySector:
 			// Never written: a sector cannot be expanded back to one of
-			// HubSpot's ~150 values (DESIGN A.2).
+			// HubSpot's ~150 values.
 		default:
 			// Refuse rather than skip: a skipped field would be marked
 			// DELIVERED without ever reaching HubSpot.
