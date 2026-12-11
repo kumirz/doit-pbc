@@ -6,11 +6,11 @@ Provides a unified identity for every Organization and Person across connected b
 
 **What it is not:**
 
-- **Not a CRM or a marketing tool.** It has no UI for editing records; Sales keeps working in Salesforce and Marketing in HubSpot.
-- **Not a copy of everything.** Activities, emails, campaigns, notes, tasks, consent and marketing engagement stay in the tool that owns them.
-- **Not billing, quoting or product usage.** Those are other capabilities; §8.2 shows how a billing fact would arrive.
-- **Not a reporting warehouse.** It answers "who is this customer and where are they in their lifecycle?", not analytics questions.
-- **Not an automatic de-duplicator.** It never merges two records on a guess; ambiguous matches go to a person.
+- Not a CRM or marketing tool: Sales and Marketing continue managing records in Salesforce and HubSpot.
+- Not a data repository for everything: Activities, emails, campaigns, notes, tasks, consent, and engagement data remain in their respective systems.
+- Not a billing or product service: Billing, quoting, and product usage are handled by other capabilities.
+- Not a reporting warehouse: It focuses on customer identity and lifecycle, not business analytics.
+- Not an automatic de-duplicator: Ambiguous identity matches are flagged for human review, never merged based on guesses.
 
 ## 2. Boundaries and ownership
 
