@@ -79,7 +79,7 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 | HubSpot object | Canonical entity | Mapping considerations |
 | --- | --- | --- |
 | **Company** | Organization | Name, domain, industry, and employee count mapping. |
-| **Contract** | Person | Email, name, title, phone, and primary company association. |
+| **Contact** | Person | Email, name, title, phone, and primary company association. |
 | **Deal** | Deal | Deal name, amount, close date, stage, and outcome mapping. |
 
 ### 3.4 Versioning and change policy
@@ -115,7 +115,7 @@ GET /v1/organizations/org_01JF8Y2C
   "status": "OK",
   "error": null,
   "request_id": "req.UHyygOIwAFxLGxspJnVBYg",
-  "trace_id": "tu7h7EeJlJT-YKIqUROkMg”,
+  "trace_id": "tu7h7EeJlJT-YKIqUROkMg",
   "data": {
     "id": "org_01JF8Y2C",
     "name": "Acme Corp",
@@ -167,6 +167,7 @@ GET /v1/organizations/org_01JF8Y2C
 {
   "eventType": "pbc.CustomerLifecycleChanged",
   "event_id": "req.UHyygOIwAFxLGxspJnVBYg",
+  "trace_id": "tu7h7EeJlJT-YKIqUROkMg",
   "schemaVersion": "1.0",
   "subject": { "type": "Organization", "id": "org_01JF8Y2C" },
   "data": {
