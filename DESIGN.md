@@ -217,6 +217,111 @@ The PBC maintains its own persistence layer. Storage architecture: relational DB
 | `identity_conflicts` | Ambiguous identity matches. |
 | `checkpoints` | CDC replay and reconciliation positions. |
 
+How the tables relate. Every link is by `canonical_id` (or by the inbox's event key); the schema declares no foreign keys, so each table can be written in the same transaction in any order.
+
+```mermaid
+erDiagram
+    canonical_record ||--o{ identity_xref : "is known in each vendor as"
+    canonical_record ||--o{ identity_keys : "is matched by"
+    canonical_record ||--o{ field_state : "tracks each field in"
+    canonical_record ||--o| lifecycle_state : "derives its stage in"
+    canonical_record ||--o{ outbox : "is written and announced by"
+    canonical_record ||--o{ audit_log : "has every decision in"
+    inbox ||--o{ audit_log : "is decided in"
+    identity_keys }o--o{ identity_conflicts : "collide in"
+
+    canonical_record {
+        TEXT canonical_id PK "org_, per_ or deal_ ULID"
+        TEXT entity_type "ORGANIZATION, PERSON, DEAL"
+        TEXT fields "JSON map of canonical fields"
+        TEXT extensions "JSON, vendor-only data"
+        INTEGER created_at
+        INTEGER updated_at
+    }
+    identity_xref {
+        TEXT system PK "salesforce, hubspot"
+        TEXT object_type PK "Account, company"
+        TEXT external_id PK "the vendor's record ID"
+        TEXT canonical_id FK
+        TEXT entity_type
+        INTEGER created_at
+        INTEGER updated_at
+    }
+    identity_keys {
+        TEXT key_type PK "domain, email"
+        TEXT key_value PK "normalized, e.g. acme.com"
+        TEXT canonical_id PK, FK
+        INTEGER created_at
+        INTEGER updated_at
+    }
+    field_state {
+        TEXT canonical_id PK, FK
+        TEXT field PK "e.g. name"
+        INTEGER applied_at "source time of the applied value"
+        TEXT source "system that set it"
+        TEXT written_hash "hash of our last write, for echo detection"
+    }
+    lifecycle_state {
+        TEXT canonical_id PK, FK
+        TEXT stage "derived lifecycle stage"
+        TEXT marketing_stage "latest marketing signal"
+        TEXT deals "JSON facts: deal outcomes"
+        INTEGER created_at
+        INTEGER updated_at
+    }
+    inbox {
+        INTEGER id PK
+        TEXT source UK "system that sent the event"
+        TEXT source_event_id UK "unique per source: idempotency"
+        TEXT subject_key "vendor record the event is about"
+        TEXT status "APPLIED, DUPLICATE, PARKED_..."
+        TEXT reason
+        TEXT payload "the canonical change, JSON"
+        INTEGER received_at
+    }
+    outbox {
+        INTEGER id PK
+        TEXT kind "VENDOR_WRITE or EVENT"
+        TEXT target "vendor to write to, empty for events"
+        TEXT subject_id FK "canonical_id"
+        INTEGER sequence "per-subject event order"
+        TEXT payload "JSON write or event envelope"
+        TEXT status "PENDING, DELIVERED, DEAD_LETTERED, PARKED_..."
+        INTEGER attempts
+        INTEGER next_attempt_at "backoff"
+        TEXT last_error
+        INTEGER created_at
+    }
+    audit_log {
+        INTEGER id PK
+        INTEGER at
+        TEXT canonical_id FK
+        TEXT source
+        TEXT source_event_id "links to inbox"
+        TEXT subject
+        TEXT field
+        TEXT decision "APPLIED, REJECTED_NOT_OWNER, ..."
+        TEXT reason "human-readable why"
+        TEXT detail "JSON"
+    }
+    identity_conflicts {
+        TEXT id PK
+        TEXT key_type "the key that matched twice"
+        TEXT key_value
+        TEXT subject "the incoming vendor record"
+        TEXT candidates "JSON list of canonical_ids"
+        TEXT status "OPEN until a person resolves it"
+        INTEGER opened_at
+    }
+    checkpoints {
+        TEXT source PK "designed, not built in the slice"
+        TEXT position "CDC replay ID or reconciliation time"
+        INTEGER updated_at
+    }
+```
+
+`checkpoints` stands alone: it records how far each source has been read, not anything about a record. It is designed but not built in the working slice.
+
 **Built to adapt without migrations.** No table names an entity or a vendor in its structure. Tables key on generic columns (`entity_type`, `system`, `object_type`, `field`) and keep canonical data as JSON. A new entity or a new system adds rows, not tables or columns. For example, a billing tool's Agreement (§8.2) is stored like this:
 
 | Table | What an Agreement adds (sample values) |
@@ -289,7 +394,9 @@ Required additions:
 
 > “**Case**: Adding a third-party billing tool integration, e.g **Chargebee** 3rd party billing tool.”
 
-A new system should require only one additional adapter, without changing the core processing engine. But Billing brings a fact the current model has no place for, which is "what is this organization paying us for right now, and since when?". So Billing will introduce a new business concept:
+A new system should require only one additional adapter, without changing the core processing engine. But Billing brings a fact the current model has no place for, which is "what is this organization paying us for right now, and since when?". 
+
+So Billing will introduce a new business concept:
 
 #### Agreement
 
@@ -306,9 +413,9 @@ A new system should require only one additional adapter, without changing the co
 | --- | --- | --- | --- |
 | Customer | Organization | No | The entity matched the canonical entity definition |
 | Contact | Person | No | The entity matched the canonical entity definition |
-| Commercial Agreement | Agreement | Yes | The canonical model has **Organization** (who), **Person** (who, individually) and **Deal** (a sales opportunity). All of them describe the relationship up to the signature. After a Deal is won, the model goes quiet. It can't tell whether the customer is still paying, has cancelled, renewed or upgraded. |
+| Commercial Agreement | Agreement | Yes | Organization, Person and Deal stop at the signed deal. None of them shows whether the customer is still paying, has cancelled, renewed or upgraded. So need to create new entity. |
 
-Storing Agreement needs no database migration: it is new rows in the existing `canonical_record` tables (§5).
+Storing Agreement needs no database migration: it is new rows in the existing `canonical_record` table (§5).
 
 ### 8.3 What breaks first at 100x volume?
 
