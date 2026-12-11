@@ -23,7 +23,7 @@ go test ./...                       # every package, about 3 seconds
 go test -v ./e2e                    # the closed-won end-to-end suite, test by test
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
 go run ./cmd/pbc demo --step        # the same, waiting for Enter before each step: for presenting it live
-go run ./cmd/pbc demo --verbose     # also prints each vendor event, how the adapter translated it, and the canonical rows it changed
+go run ./cmd/pbc demo --verbose     # also prints each vendor event, how the adapter translated it, and every table row it changed
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
 go run ./cmd/pbc events             # the published event feed, one JSON envelope per line
 go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
@@ -33,7 +33,11 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 
 - the vendor event exactly as sent;
 - how the adapter translated it, one line per mapping: the vendor value, the canonical value it became, and why (e.g. `Website "https://www.acme.com/en" → primaryDomain acme.com`), including the re-reads it made;
-- the canonical rows it touched, as one table per SQLite table with its real columns: `+` for a new row, `was`/`now` for an update, or `no canonical change`. The organization and deal tables are up to about 215 characters wide, so present them full-screen or with a smaller font.
+- the canonical rows it touched, as one table per SQLite table with its real columns: `+` for a new row, `was`/`now` for an update, or `no canonical change`;
+- the sync bookkeeping rows it touched, the same way: `inbox`, `outbox` (vendor writes and published events as separate tables), `field_state`, `audit_log` and `identity_conflicts`, with JSON payloads spread into columns;
+- after each dispatcher run, the outbox rows it delivered or retried (step 4 shows HubSpot's 429 and the retry that lands).
+
+The widest tables (published events, the audit log) run to about 410 characters, so present them full-screen with a small font, or pipe through `less -S`.
 
 The two flags combine: `demo --step --verbose`.
 

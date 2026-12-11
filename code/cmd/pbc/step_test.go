@@ -134,23 +134,39 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 			}
 		}
 	}
-	// A rejected edit and the echoes change nothing, so no row may appear
-	// as updated: rewriting the same content is not a change.
+	// A rejected edit and the echoes change no canonical row: rewriting the
+	// same content is not a change. (Their bookkeeping rows do change: the
+	// inbox, the audit log, and the write that restores the owner's name.)
+	canonicalChange := regexp.MustCompile(`canonical database: (canonical_record|lifecycle_state|identity_xref|identity_keys)`)
 	for _, step := range []int{6, 7} {
-		if strings.Contains(s[step], "│ was │") {
-			t.Errorf("step %d shows a canonical row as updated, though it changes nothing:\n%s", step, s[step])
+		if m := canonicalChange.FindString(s[step]); m != "" {
+			t.Errorf("step %d shows a canonical row changing (%q), though it changes nothing", step, m)
 		}
 	}
 	// A new row shows when it was created; an updated row when it was
-	// updated. Step 1 only inserts, so its 4 tables show created_at alone.
-	if n := strings.Count(s[1], "│ created_at │"); n != 4 || strings.Contains(s[1], "updated_at") {
-		t.Errorf("step 1 should show created_at in all 4 tables (got %d) and no updated_at:\n%s", n, s[1])
+	// updated. Step 1 only inserts, so its 4 canonical tables and its
+	// outbox (EVENT) table show created_at alone.
+	if n := strings.Count(s[1], "│ created_at │"); n != 5 || strings.Contains(s[1], "updated_at") {
+		t.Errorf("step 1 should show created_at in 5 tables (got %d) and no updated_at:\n%s", n, s[1])
 	}
 	// Step 3 updates the organization: its table shows updated_at alone.
 	org := s[3][strings.Index(s[3], "canonical_record (ORGANIZATION)"):]
 	org = org[:strings.Index(org, "└")]
 	if !strings.Contains(org, "updated_at") || strings.Contains(org, "created_at") {
 		t.Errorf("an updated record should show updated_at and not created_at:\n%s", org)
+	}
+	// The bookkeeping tables show beside the canonical ones.
+	for _, w := range []string{"sync bookkeeping:", "inbox", "│ ORGANIZATION_OBSERVED │ APPLIED │", "outbox (EVENT)",
+		"│ pbc.OrganizationIdentified │", "audit_log", "│ CREATED │", "field_state"} {
+		if !strings.Contains(s[1], w) {
+			t.Errorf("step 1 lacks %q in its bookkeeping tables", w)
+		}
+	}
+	// The dispatcher's work shows too: step 4's write meets a 429, then lands.
+	for _, w := range []string{"outbox (VENDOR_WRITE)", "hubspot 429", "│ now │", "│ DELIVERED │"} {
+		if !strings.Contains(s[4], w) {
+			t.Errorf("step 4 lacks %q: the dispatcher's outbox changes should show", w)
+		}
 	}
 	if strings.Contains(out.String(), "→ origin") {
 		t.Errorf("demo --verbose should not print an origin translation step")

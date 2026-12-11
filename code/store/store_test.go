@@ -432,3 +432,71 @@ func TestUpdatedAtMovesOnlyWhenContentChanges(t *testing.T) {
 		}
 	}
 }
+
+// TestSyncRowsSpreadsEachBookkeepingTable writes one row to each of the
+// five bookkeeping tables and checks SyncRows shows them, with JSON
+// payloads spread into readable columns.
+func TestSyncRowsSpreadsEachBookkeepingTable(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ref := canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"}
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		if _, _, err := tx.InsertInbox(change("e1"), t0); err != nil {
+			return err
+		}
+		if _, err := tx.EnqueueWrite(canonical.OutboundWrite{Target: "sys-b", Entity: canonical.EntityOrganization, CanonicalID: "org_1",
+			ExternalID: "B1", Fields: map[canonical.Field]string{"name": "Acme Inc"}}, t0); err != nil {
+			return err
+		}
+		if _, err := tx.EnqueueEvent("pbc.OrganizationIdentified", "trace_1", canonical.Subject{Type: canonical.EntityOrganization, ID: "org_1"},
+			map[string]any{"organizationId": "org_1", "reason": map[string]string{"kind": "NEW"}}, t0); err != nil {
+			return err
+		}
+		if err := tx.PutFieldState("org_1", "name", store.FieldState{AppliedAt: t0, Source: "sys-a",
+			WrittenHashes: []string{"0123456789abcdef0123", "fedcba9876543210fedc"}}); err != nil {
+			return err
+		}
+		if err := tx.Audit(store.AuditEntry{At: t0, CanonicalID: "org_1", Source: "sys-a", SourceEventID: "e1", Subject: ref,
+			Field: "name", Decision: "APPLIED", Reason: "accepted", Detail: map[string]any{"to": "Acme Inc"}}); err != nil {
+			return err
+		}
+		_, err := tx.OpenConflict("domain", "acme.com", ref, []string{"org_1", "org_2"}, t0)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.SyncRows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byGroup := map[string]store.Row{}
+	for _, r := range rows {
+		byGroup[r.Group] = r
+	}
+	stamp := "2026-12-09T10:00:00.000Z"
+	want := map[string]map[string]string{
+		"inbox":                 {"source": "sys-a", "source_event_id": "e1", "status": "RECEIVED", "kind": "ORGANIZATION_OBSERVED", "received_at": stamp},
+		"outbox (VENDOR_WRITE)": {"target": "sys-b", "subject_id": "org_1", "status": "PENDING", "externalId": "B1", "fields.name": "Acme Inc", "created_at": stamp},
+		"outbox (EVENT)": {"status": "PUBLISHED", "sequence": "1", "eventType": "pbc.OrganizationIdentified", "trace_id": "trace_1",
+			"data.organizationId": "org_1", "data.reason": `{"kind":"NEW"}`},
+		"field_state":        {"canonical_id": "org_1", "field": "name", "source": "sys-a", "applied_at": stamp, "written_hash": "01234567 fedcba98"},
+		"audit_log":          {"canonical_id": "org_1", "subject": "sys-a|org|A1", "field": "name", "decision": "APPLIED", "detail.to": "Acme Inc", "at": stamp},
+		"identity_conflicts": {"key_value": "acme.com", "subject": "sys-a|org|A1", "candidates": `["org_1","org_2"]`, "status": "OPEN", "opened_at": stamp},
+	}
+	for group, cols := range want {
+		r, ok := byGroup[group]
+		if !ok {
+			t.Errorf("no %s row; groups: %v", group, byGroup)
+			continue
+		}
+		for c, v := range cols {
+			if r.Cols[c] != v {
+				t.Errorf("%s.%s = %q, want %q", group, c, r.Cols[c], v)
+			}
+		}
+		if strings.Contains(r.Value(), "payload") {
+			t.Errorf("%s should spread its payload into columns, not print it: %s", group, r.Value())
+		}
+	}
+}

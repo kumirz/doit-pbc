@@ -224,13 +224,48 @@ func (n *narrator) say(title, format string, args ...any) {
 	fmt.Fprintf(n.out, "%d. %s\n", n.step, fmt.Sprintf(format, args...))
 }
 
+// tables is a snapshot of every table, taken before and after a change or
+// a dispatcher run so --verbose can show what it did.
+type tables struct{ canonical, sync []store.Row }
+
+func (n *narrator) snapshot(ctx context.Context) (tables, error) {
+	var t tables
+	var err error
+	if t.canonical, err = n.a.Store.CanonicalRows(ctx); err != nil {
+		return t, err
+	}
+	t.sync, err = n.a.Store.SyncRows(ctx)
+	return t, err
+}
+
+// printChanges prints the rows that changed between two snapshots: the
+// canonical tables, then the sync bookkeeping. With quiet set (after a
+// dispatcher run) a part with no change is left out instead of reported.
+func (n *narrator) printChanges(before, after tables, quiet bool) {
+	parts := []struct {
+		title, none   string
+		before, after []store.Row
+	}{
+		{"canonical database", "no canonical change", before.canonical, after.canonical},
+		{"sync bookkeeping", "no change", before.sync, after.sync},
+	}
+	for _, p := range parts {
+		lines := diffRows(p.before, p.after)
+		if lines.len() == 0 && quiet {
+			continue
+		}
+		n.gap()
+		printDiff(n.out, p.title, p.none, lines)
+	}
+}
+
 func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 	return src.Run(ctx, func(c canonical.SourceChange) error {
-		var before []store.Row
+		var before tables
 		if n.verbose {
 			n.printSteps(c.Source)
 			var err error
-			if before, err = n.a.Store.CanonicalRows(ctx); err != nil {
+			if before, err = n.snapshot(ctx); err != nil {
 				return err
 			}
 		}
@@ -243,12 +278,11 @@ func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 		if !n.verbose {
 			return nil
 		}
-		after, err := n.a.Store.CanonicalRows(ctx)
+		after, err := n.snapshot(ctx)
 		if err != nil {
 			return err
 		}
-		n.gap()
-		printRowDiff(n.out, before, after)
+		n.printChanges(before, after, false)
 		return nil
 	})
 }
@@ -331,30 +365,29 @@ type gridLine struct {
 	row store.Row
 }
 
-// printRowDiff prints the canonical rows a change created, updated or
-// removed, as one bordered table per SQLite table with its real columns,
-// or says that it touched none. canonical_record gets one table per
-// entity type, since organizations and deals have different fields.
-func printRowDiff(out io.Writer, before, after []store.Row) {
+// groupedLines is the result of diffing two snapshots of some tables: the
+// changed rows by printed table, tables in the order they first appear.
+type groupedLines struct {
+	order  []string
+	groups map[string][]gridLine
+}
+
+// diffRows finds the rows created (+), updated (was and now) or removed
+// (-) between two snapshots, grouped by the table they print in. A table
+// that holds rows of different shapes (canonical_record per entity type,
+// outbox per kind) prints as one table per Group.
+func diffRows(before, after []store.Row) groupedLines {
 	key := func(r store.Row) string { return r.Table + "\x00" + r.Key }
-	group := func(r store.Row) string {
-		if r.Table == "canonical_record" {
-			return r.Table + " (" + r.Cols["entity_type"] + ")"
-		}
-		return r.Table
-	}
 	was := map[string]store.Row{}
 	for _, r := range before {
 		was[key(r)] = r
 	}
-	groups := map[string][]gridLine{}
-	var order []string
+	g := groupedLines{groups: map[string][]gridLine{}}
 	add := func(op string, r store.Row) {
-		g := group(r)
-		if _, ok := groups[g]; !ok {
-			order = append(order, g)
+		if _, ok := g.groups[r.Group]; !ok {
+			g.order = append(g.order, r.Group)
 		}
-		groups[g] = append(groups[g], gridLine{op, r})
+		g.groups[r.Group] = append(g.groups[r.Group], gridLine{op, r})
 	}
 	for _, r := range after {
 		old, ok := was[key(r)]
@@ -372,13 +405,22 @@ func printRowDiff(out io.Writer, before, after []store.Row) {
 			add("-", r)
 		}
 	}
-	if len(order) == 0 {
-		fmt.Fprintln(out, "   canonical database: no canonical change")
+	return g
+}
+
+// len reports how many tables changed.
+func (g groupedLines) len() int { return len(g.order) }
+
+// printDiff prints one titled part: each changed table as a bordered table
+// with its real columns, or "title: none" when nothing changed.
+func printDiff(out io.Writer, title, none string, g groupedLines) {
+	if g.len() == 0 {
+		fmt.Fprintf(out, "   %s: %s\n", title, none)
 		return
 	}
-	fmt.Fprintln(out, "   canonical database:")
-	for _, g := range order {
-		printGrid(out, g, groups[g])
+	fmt.Fprintf(out, "   %s:\n", title)
+	for _, name := range g.order {
+		printGrid(out, name, g.groups[name])
 	}
 }
 
@@ -460,6 +502,13 @@ func printGrid(out io.Writer, title string, lines []gridLine) {
 }
 
 func (n *narrator) drain(ctx context.Context) error {
+	var before tables
+	if n.verbose {
+		var err error
+		if before, err = n.snapshot(ctx); err != nil {
+			return err
+		}
+	}
 	if err := n.a.Drain(ctx, 50); err != nil {
 		return err
 	}
@@ -477,6 +526,13 @@ func (n *narrator) drain(ctx context.Context) error {
 	n.gap()
 	fmt.Fprintf(n.out, "   dispatcher: %d write(s) pending; HubSpot company %s: name=%q lifecyclestage=%s\n",
 		pending, acmeCompany, c["name"], c["lifecyclestage"])
+	if n.verbose {
+		after, err := n.snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		n.printChanges(before, after, true)
+	}
 	return nil
 }
 
