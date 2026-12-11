@@ -99,32 +99,32 @@ Organization domains and Person email addresses are reliable enough to identify 
 
 In practice, organizations may share domains, operate through subsidiaries, use multiple domains, or have incomplete information. Similarly, people may change email addresses, share generic email accounts, or have duplicate records across systems.
 
-### Why it is risky
+#### Why it is risky
 Incorrect identity matching can associate records with the wrong organization or person, causing customer data to become inconsistent across all connected systems. Although the design parks ambiguous matches for manual review, a high volume of conflicts could create an operational bottleneck.
 
-### What to validate
+#### What to validate
 - Test matching rules against actual Salesforce and HubSpot data.
 - Measure how many records can be matched confidently versus those requiring manual review.
 - Validate handling of subsidiaries, shared domains, generic emails, and duplicate records.
 - Confirm who owns the resolution of identity conflicts.
 
-#### 2. Lifecycle model fits actual Salesforce and HubSpot workflows**
-##### Assumption
+### 2. Lifecycle model fits actual Salesforce and HubSpot workflows**
+#### Assumption
 A single canonical lifecycle model can accurately represent how Sales and Marketing manage Organizations and Persons across both platforms.
 
 The proposed lifecycle stages assume a relatively consistent progression from Subscriber to Customer and beyond. However, HubSpot may use lifecycle stages for marketing qualification and nurturing, while Salesforce manages Leads, Contacts, Accounts, and Opportunities through separate sales processes. Real workflows may also involve multiple deals, lost opportunities, re-engagement, returning customers, and custom stages.
 
-##### Why it is risky
+#### Why it is risky
 The PBC could enforce a lifecycle model that looks consistent technically but does not reflect actual business processes. This could lead to incorrect lifecycle transitions, rejected CRM updates, inaccurate reporting, or teams maintaining workarounds outside the service.
 
-##### What to validate
+#### What to validate
 - Collect actual lifecycle stages and custom stages from both platforms.
 - Map existing Sales and Marketing workflows into the proposed canonical stages.
 - Validate Organization and Person lifecycle progression independently.
 - Test multiple deals, lost deals, re-engagement, and returning customer scenarios.
 - Get agreement from RevOps, Sales Ops, and Marketing Ops before enforcing the model.
 
-#### 3. Operational teams can handle conflicts and failures at scale**
+### 3. Operational teams can handle conflicts and failures at scale**
 #### Assumption 
 The proposed monitoring, retry, reconciliation, and manual review mechanisms are sufficient to keep the service reliable in production.
 
@@ -141,5 +141,5 @@ A technically reliable service can become operationally unsustainable if identit
 - Test recovery from prolonged vendor outages and large backlogs.
 - Define dashboards and alerts for synchronization health and data consistency.
 - 
-### AI tools were used
+## AI tools were used
 See [AI_USAGE.md](AI_USAGE.md).
