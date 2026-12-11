@@ -4,7 +4,7 @@
 
 Provides a unified identity for every Organization and Person across connected business systems, while managing their lifecycle progression from initial engagement to becoming a customer. It ensures consistent customer information, clear data ownership, and reliable lifecycle updates **across all integrated systems**.
 
-What it is not
+### What it is not
 - Not a CRM or marketing tool: Sales and Marketing continue managing records in Salesforce and HubSpot.
 - Not a data repository for everything: Activities, emails, campaigns, notes, tasks, consent, and engagement data remain in their respective systems.
 - Not a reporting warehouse: It focuses on customer identity and lifecycle, not business analytics.
@@ -14,25 +14,24 @@ What it is not
 
 Ownership is defined at the field level, not the record level. Each field has an explicit source of truth and conflict-resolution policy.
 
-| Entity / data | Source of truth | Why |
-| --- | --- | --- |
-| **Organization**: name, domain, industry | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
-| **Organization**: employee band, country | Salesforce, HubSpot may fill if empty | Sales rarely maintains them, Marketing's enrichment often has them. |
-| **Person**: name, title, phone, organization | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
-| **Person**: lifecycle stage | HubSpot | Marketing's view of the person. Empty for people only in Salesforce until a HubSpot contact links to them. |
-| **Person**: email | Neither system | It’s an identity key, used to match; collisions go to manual review. |
-| **Deal** | Salesforce | Mirrored one-way to HubSpot. |
-| **Organization**: lifecycle stage | PBC | Computed from marketing and sales signals; vendor edits rejected. |
-| **Consent** | HubSpot | Not synced, stays within marketing tool |
+| Entity | Fields | Source of truth | Why |
+| --- | --- | ---|  --- |
+| **Organization** | Name, Domain, Industry, Employee Band, Country | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
+| **Organization** | Lifecycle stage | PBC | Computed from marketing and sales signals; vendor edits rejected. |
+| **Person** | Name, Title, Phone, Organization | Salesforce | Sales curates them. HubSpot may set them while Salesforce has no record; after that, only Salesforce can change them. |
+| **Person** | Lifecycle stage | HubSpot | Marketing's view of the person. Empty for people only in Salesforce until a HubSpot contact links to them. |
+| **Person** | Email | Neither system | It’s an identity key, used to match; collisions go to manual review. |
+| **Deal** | Name, Amount, Stage, Outcome | Salesforce | Mirrored one-way to HubSpot. |
+| **Consent** | Subscription types, Legal basis for processing (GDPR), | HubSpot | Not synced, stays within marketing tool |
 
-Every incoming change is checked field by field:
+### Every incoming change is checked field by field:
 
-1. Stale changes: Older updates are skipped to prevent overwriting newer values.
-2. Echo detection: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
-3. Field ownership: Only the designated source of truth (owner) can update a field; non-owner changes are rejected, and the owner's value is restored.
-4. Provisional values: Until the owner has a record of the organization or person (for example, a company Marketing creates in HubSpot before Sales has an Account), the other system's changes are accepted as provisional. The owner's first value replaces them, and from then on rule 3 applies.
-5. Fill-if-empty: Secondary sources can populate a field only when the primary source has no value, but cannot change it once set.
-6. Lifecycle updates: An Organization's lifecycle stage is calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an Organization to Customer. A Person's stage is copied from HubSpot (§3.2). Conflicting later stages are flagged for manual review.
+1. **Stale changes**: Older updates are skipped to prevent overwriting newer values.
+2. **Echo detection**: Changes originating from the PBC are ignored to prevent Salesforce and HubSpot from repeatedly updating each other.
+3. **Field ownership**: Only the designated source of truth (owner) can update a field; non-owner changes are rejected, and the owner's value is restored.
+4. **Provisional values**: Until the owner has a record of the organization or person (for example, a company Marketing creates in HubSpot before Sales has an Account), the other system's changes are accepted as provisional. The owner's first value replaces them, and from then on rule 3 applies.
+5. **Fill-if-empty**: Secondary sources can populate a field only when the primary source has no value, but cannot change it once set.
+6. **Lifecycle updates**: An Organization's lifecycle stage is calculated by the PBC, not copied from vendors. HubSpot provides marketing signals, while only a won Deal can move an Organization to Customer. A Person's stage is copied from HubSpot (§3.2). Conflicting later stages are flagged for manual review.
 
 All decisions are recorded in the audit trail with a reason, ensuring every change is traceable.
 
@@ -46,20 +45,20 @@ The PBC defines a vendor-neutral vocabulary shared by Sales and Marketing.
 | --- | --- |
 | **Organization** | A company or institution we market to, sell to, or serve, identified by its web domain. |
 | **Customer** | An Organization or Person associated with at least one Won Deal, meaning a signed contract. |
-| **Person** | An individual we can contact, identified by email, who may belong to one Organization. |
+| **Person** | An individual we can contact, identified by email, who may belong to Organization or an individual Customer without Organization. |
 | **Deal** | A commercial opportunity with one Organization, with its value, stage and outcome. |
 | **Lifecycle stage** | The furthest point an Organization or Person has reached in their relationship with us. |
 
-#### Resolving differences between Sales and Marketing terminology
+### 3.2 Resolving differences between Sales and Marketing terminology
 
 | Term | Problem | Agreed definition |
 | --- | --- | --- |
-| **Lead** | **Sales** means a person without an Account. **Marketing** means anyone who fills a form. | Retired as a shared business term. Use Person at an early lifecycle stage. |
-| **Customer** | **Sales**: signed contract. **Marketing:** any purchase or trial upgrade. | Customer means signed contract. Marketing's broader concept is Buyer. It is a lifecycle state of an existing record, not a separate record. |
-| **Qualified** | **Sales:** accepted by Sales. **Marketing:** crossed a scoring threshold. | Always say Marketing-qualified or Sales-qualified. |
-| **Account / Contact / Opportunity** | Salesforce object names. | Use Organization / Person / Deal. |
+| **Lead** | **Sales** means a person without an Account. **Marketing** means anyone who fills a form. | Retired as a shared business term. Use **Person** at an early lifecycle stage. |
+| **Customer** | **Sales**: signed contract. **Marketing:** any purchase or trial upgrade. | **Customer** means signed contract state. It is a lifecycle state of an existing **Person** or **Organization** record, not a separate record. |
+| **Qualified** | **Sales:** accepted by Sales. **Marketing:** crossed a scoring threshold. | Always say **Marketing-qualified** or **Sales-qualified** state of the **Person** or **Organization**. |
+| **Account / Contact / Opportunity** | Salesforce object names. | Use **Organization** / **Person** / **Deal**. |
 
-### 3.2 Canonical data model
+### 3.3 Canonical data model
 
 The PBC owns all canonical identifiers. Vendor identifiers exist only in the identity cross-reference store.
 
@@ -67,7 +66,7 @@ The PBC owns all canonical identifiers. Vendor identifiers exist only in the ide
 
 *Canonical data model*
 
-**Organization lifecycle stages:**
+### Organization lifecycle stages:
 
 ```text
 SUBSCRIBER -> PROSPECT -> MARKETING_QUALIFIED -> SALES_QUALIFIED ->
@@ -78,7 +77,7 @@ ACTIVE_DEAL -> CUSTOMER -> ADVOCATE -> FORMER_CUSTOMER
 
 *Cut from the working slice: People, Leads and Lead conversion are designed here but not built (README, "Cut for time").*
 
-**Deal stages:**
+### Deal stages
 
 ```text
 DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> UNCLASSIFIED
@@ -86,7 +85,7 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 
 `UNCLASSIFIED` handles unknown or unmapped stages.
 
-### 3.3 Vendor Mapping
+### 3.4 Vendor Mapping
 
 #### Salesforce ↔ Canonical
 
@@ -105,7 +104,7 @@ DISCOVERY -> QUALIFICATION -> SOLUTION -> PROPOSAL -> NEGOTIATION -> CLOSED -> U
 | **Contact** | Person | Email, name, title, phone, and primary company association. |
 | **Deal** | Deal | Deal name, amount, close date, stage, and outcome mapping. |
 
-### 3.4 Versioning and change policy
+### 3.5 Versioning and change policy
 
 - RevOps owns business vocabulary decisions, with Sales Ops and Marketing Ops reviewing.
 - Schema changes require a PR to the schema repository.
