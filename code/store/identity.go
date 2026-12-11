@@ -23,11 +23,12 @@ func (t *Tx) LookupXref(ref canonical.ExternalRef) (string, bool, error) {
 
 // PutXref links an external record to a canonical id. It never re-points
 // an existing link: that is an identity decision for a person, so linking
-// a record already linked elsewhere returns ErrXrefTaken.
-func (t *Tx) PutXref(canonicalID string, e canonical.EntityType, ref canonical.ExternalRef) error {
-	if _, err := t.tx.Exec(`INSERT INTO identity_xref (canonical_id, entity_type, system, object_type, external_id)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (system, object_type, external_id) DO NOTHING`,
-		canonicalID, string(e), string(ref.System), ref.ObjectType, ref.ExternalID); err != nil {
+// a record already linked elsewhere returns ErrXrefTaken. A link is never
+// changed once made, so its created_at and updated_at are both now.
+func (t *Tx) PutXref(canonicalID string, e canonical.EntityType, ref canonical.ExternalRef, now time.Time) error {
+	if _, err := t.tx.Exec(`INSERT INTO identity_xref (canonical_id, entity_type, system, object_type, external_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (system, object_type, external_id) DO NOTHING`,
+		canonicalID, string(e), string(ref.System), ref.ObjectType, ref.ExternalID, ms(now), ms(now)); err != nil {
 		return err
 	}
 	if id, _, err := t.LookupXref(ref); err != nil {
@@ -68,9 +69,9 @@ func (t *Tx) FindByKey(keyType, value string) ([]string, error) {
 }
 
 // PutKey records a matching key (keyType "domain" or "email").
-func (t *Tx) PutKey(canonicalID, keyType, value string) error {
-	_, err := t.tx.Exec(`INSERT INTO identity_keys (key_type, key_value, canonical_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-		keyType, value, canonicalID)
+func (t *Tx) PutKey(canonicalID, keyType, value string, now time.Time) error {
+	_, err := t.tx.Exec(`INSERT INTO identity_keys (key_type, key_value, canonical_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`, keyType, value, canonicalID, ms(now), ms(now))
 	return err
 }
 

@@ -530,3 +530,53 @@ func TestDealOutcomeEvents(t *testing.T) {
 		t.Fatalf("got %d DealLost, want 1", len(ls))
 	}
 }
+
+// TestCreatedAndUpdatedAtFollowTheClock checks every canonical table
+// records when a row was created and last updated, by the processor's
+// clock: created_at stays put, updated_at moves with each write.
+func TestCreatedAndUpdatedAtFollowTheClock(t *testing.T) {
+	e := newEnv(t)
+	created := e.clk.Now()
+	org := e.seedLinked()
+	e.clk.Advance(time.Hour)
+	opened := e.clk.Now()
+	e.handle(dealChange("sf-2", "D1", "A1", t0.Add(2*time.Minute), canonical.OutcomeOpen))
+	e.clk.Advance(time.Hour)
+	won := e.clk.Now()
+	e.handle(dealChange("sf-3", "D1", "", t0.Add(3*time.Minute), canonical.OutcomeWon))
+
+	rows, err := e.st.CanonicalRows(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
+	var dealID string
+	for _, r := range rows {
+		if r.Table == "canonical_record" && r.Cols["entity_type"] == "DEAL" {
+			dealID = r.Key
+		}
+	}
+	want := []struct{ table, key, created, updated string }{
+		{"canonical_record", org, at(created), at(won)}, // the deal's win moves the org to CUSTOMER
+		{"canonical_record", dealID, at(opened), at(won)},
+		{"lifecycle_state", org, at(created), at(won)},
+		{"identity_xref", "sf/org/A1", at(created), at(created)},
+		{"identity_xref", "sf/deal/D1", at(opened), at(opened)},
+		{"identity_keys", "domain=acme.com " + org, at(created), at(created)},
+	}
+	for _, w := range want {
+		found := false
+		for _, r := range rows {
+			if r.Table != w.table || r.Key != w.key {
+				continue
+			}
+			found = true
+			if r.Cols["created_at"] != w.created || r.Cols["updated_at"] != w.updated {
+				t.Errorf("%s %s: created_at=%q updated_at=%q, want %q and %q", w.table, w.key, r.Cols["created_at"], r.Cols["updated_at"], w.created, w.updated)
+			}
+		}
+		if !found {
+			t.Errorf("no %s row %s", w.table, w.key)
+		}
+	}
+}

@@ -59,7 +59,7 @@ func (r *run) lifecycle(id string, rec *store.Record, ls *store.LifecycleState, 
 	prev := ls.Stage
 	next := canonical.MaxStage(prev, canonical.MaxStage(ls.MarketingStage, dealStage(ls.Deals)))
 	ls.Stage = next
-	if err := r.tx.PutLifecycle(id, *ls); err != nil || next == prev {
+	if err := r.tx.PutLifecycle(id, *ls, r.now); err != nil || next == prev {
 		return err
 	}
 	rec.Fields[canonical.FieldLifecycleStage] = string(next)

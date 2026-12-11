@@ -65,8 +65,7 @@ func (r *run) organization() (Outcome, error) {
 	if err := r.reassertLifecycle(id, &rec, fields); err != nil {
 		return Outcome{}, err
 	}
-	rec.UpdatedAt = r.now
-	if err := r.tx.PutRecord(id, rec); err != nil {
+	if err := r.tx.PutRecord(id, rec, r.now); err != nil {
 		return Outcome{}, err
 	}
 	return Outcome{summarize(decisions), id}, r.flushWrites()
@@ -163,7 +162,7 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 			}
 		}
 		if v != "" {
-			if err := r.tx.PutKey(id, "domain", v); err != nil {
+			if err := r.tx.PutKey(id, "domain", v, r.now); err != nil {
 				return "", err
 			}
 		}

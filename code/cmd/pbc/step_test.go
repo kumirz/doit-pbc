@@ -127,6 +127,10 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 			}
 		}
 	}
+	// Every canonical table shows when each row was created and last updated.
+	if n := strings.Count(s[1], "│ created_at │ updated_at │"); n != 4 {
+		t.Errorf("step 1 printed created_at and updated_at in %d of its 4 tables", n)
+	}
 	if strings.Contains(out.String(), `"sourceEventId":`) {
 		t.Errorf("demo --verbose still prints the SourceChange object; it should show the translation steps instead")
 	}

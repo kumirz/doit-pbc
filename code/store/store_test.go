@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -61,7 +62,7 @@ func TestTxRollsBack(t *testing.T) {
 	ref := canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"}
 	boom := errors.New("boom")
 	err := s.Tx(ctx, func(tx *store.Tx) error {
-		if err := tx.PutXref("org_X", canonical.EntityOrganization, ref); err != nil {
+		if err := tx.PutXref("org_X", canonical.EntityOrganization, ref, t0); err != nil {
 			return err
 		}
 		return boom
@@ -133,7 +134,7 @@ func TestDueWritesRespectsNextAttempt(t *testing.T) {
 func TestResolveByDomain(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	_ = s.Tx(ctx, func(tx *store.Tx) error { return tx.PutKey("org_A", "domain", "acme.com") })
+	_ = s.Tx(ctx, func(tx *store.Tx) error { return tx.PutKey("org_A", "domain", "acme.com", t0) })
 	id, ok, err := s.Resolve(ctx, "acme.com")
 	if err != nil || !ok || id != "org_A" {
 		t.Fatalf("Resolve(acme.com) = %q, %v, %v", id, ok, err)
@@ -150,10 +151,10 @@ func TestStateRoundTrips(t *testing.T) {
 		if err := tx.PutFieldState("org_A", canonical.FieldName, store.FieldState{AppliedAt: t0, Source: "sys-a", WrittenHashes: []string{"h"}}); err != nil {
 			return err
 		}
-		if err := tx.PutLifecycle("org_A", store.LifecycleState{Stage: canonical.StageCustomer, Deals: map[canonical.DealID]canonical.DealOutcome{"deal_1": canonical.OutcomeWon}}); err != nil {
+		if err := tx.PutLifecycle("org_A", store.LifecycleState{Stage: canonical.StageCustomer, Deals: map[canonical.DealID]canonical.DealOutcome{"deal_1": canonical.OutcomeWon}}, t0); err != nil {
 			return err
 		}
-		return tx.PutRecord("org_A", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{canonical.FieldName: "Acme"}, UpdatedAt: t0})
+		return tx.PutRecord("org_A", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{canonical.FieldName: "Acme"}}, t0)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,13 +208,13 @@ func TestPutXrefRefusesToRepoint(t *testing.T) {
 	st := open(t)
 	ref := canonical.ExternalRef{System: "sys-b", ObjectType: "org", ExternalID: "901"}
 	err := st.Tx(context.Background(), func(tx *store.Tx) error {
-		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref); err != nil {
+		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref, t0); err != nil {
 			return err
 		}
-		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref); err != nil {
+		if err := tx.PutXref("org_A", canonical.EntityOrganization, ref, t0); err != nil {
 			return fmt.Errorf("re-putting the same link must be a no-op: %w", err)
 		}
-		if err := tx.PutXref("org_B", canonical.EntityOrganization, ref); !errors.Is(err, store.ErrXrefTaken) {
+		if err := tx.PutXref("org_B", canonical.EntityOrganization, ref, t0); !errors.Is(err, store.ErrXrefTaken) {
 			return fmt.Errorf("re-pointing returned %v, want ErrXrefTaken", err)
 		}
 		if id, _, _ := tx.LookupXref(ref); id != "org_A" {
@@ -255,7 +256,7 @@ func TestResolveAmbiguousDomainNamesEveryMatch(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	_ = s.Tx(ctx, func(tx *store.Tx) error {
-		return errors.Join(tx.PutKey("org_B", "domain", "acme.com"), tx.PutKey("org_A", "domain", "acme.com"))
+		return errors.Join(tx.PutKey("org_B", "domain", "acme.com", t0), tx.PutKey("org_A", "domain", "acme.com", t0))
 	})
 	id, ok, err := s.Resolve(ctx, "acme.com")
 	var amb *store.AmbiguousError
@@ -281,16 +282,16 @@ func TestCanonicalRowsListsEveryCanonicalTable(t *testing.T) {
 	ctx := context.Background()
 	ref := canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "A1"}
 	err := s.Tx(ctx, func(tx *store.Tx) error {
-		if err := tx.PutRecord("org_1", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{"name": "Acme Inc"}, UpdatedAt: t0}); err != nil {
+		if err := tx.PutRecord("org_1", store.Record{Entity: canonical.EntityOrganization, Fields: map[canonical.Field]string{"name": "Acme Inc"}}, t0); err != nil {
 			return err
 		}
-		if err := tx.PutXref("org_1", canonical.EntityOrganization, ref); err != nil {
+		if err := tx.PutXref("org_1", canonical.EntityOrganization, ref, t0); err != nil {
 			return err
 		}
-		if err := tx.PutKey("org_1", "domain", "acme.com"); err != nil {
+		if err := tx.PutKey("org_1", "domain", "acme.com", t0); err != nil {
 			return err
 		}
-		return tx.PutLifecycle("org_1", store.LifecycleState{Stage: canonical.LifecycleStage("CUSTOMER")})
+		return tx.PutLifecycle("org_1", store.LifecycleState{Stage: canonical.LifecycleStage("CUSTOMER")}, t0)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,10 +314,10 @@ func TestCanonicalRowsListsEveryCanonicalTable(t *testing.T) {
 		t.Errorf("canonical_record should expose its real columns and each field as its own column, got %+v", rec)
 	}
 	wantOrder := map[string][]string{
-		"canonical_record": {"canonical_id", "entity_type", "name"},
-		"lifecycle_state":  {"canonical_id", "stage", "marketing_stage", "deals"},
-		"identity_xref":    {"system", "object_type", "external_id", "canonical_id", "entity_type"},
-		"identity_keys":    {"key_type", "key_value", "canonical_id"},
+		"canonical_record": {"canonical_id", "entity_type", "name", "created_at", "updated_at"},
+		"lifecycle_state":  {"canonical_id", "stage", "marketing_stage", "deals", "created_at", "updated_at"},
+		"identity_xref":    {"system", "object_type", "external_id", "canonical_id", "entity_type", "created_at", "updated_at"},
+		"identity_keys":    {"key_type", "key_value", "canonical_id", "created_at", "updated_at"},
 	}
 	for _, r := range rows {
 		if w := wantOrder[r.Table]; strings.Join(r.Order, ",") != strings.Join(w, ",") {
@@ -326,6 +327,61 @@ func TestCanonicalRowsListsEveryCanonicalTable(t *testing.T) {
 	for k, sub := range want {
 		if v, ok := got[k]; !ok || !strings.Contains(v, sub) {
 			t.Errorf("row %q = %q (present %v), want it to mention %q; all rows: %v", k, v, ok, sub, got)
+		}
+	}
+}
+
+// TestOpenAddsTimestampColumnsToAnOldDatabase opens a database made before
+// created_at and updated_at existed: Open adds the columns, and rows that
+// predate them show the timestamps as unknown rather than failing.
+func TestOpenAddsTimestampColumnsToAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE canonical_record (canonical_id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, fields TEXT NOT NULL,
+			extensions TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE lifecycle_state (canonical_id TEXT PRIMARY KEY, stage TEXT NOT NULL, marketing_stage TEXT NOT NULL DEFAULT '',
+			deals TEXT NOT NULL DEFAULT '{}')`,
+		`CREATE TABLE identity_xref (canonical_id TEXT NOT NULL, entity_type TEXT NOT NULL, system TEXT NOT NULL,
+			object_type TEXT NOT NULL, external_id TEXT NOT NULL, PRIMARY KEY (system, object_type, external_id))`,
+		`CREATE TABLE identity_keys (key_type TEXT NOT NULL, key_value TEXT NOT NULL, canonical_id TEXT NOT NULL,
+			PRIMARY KEY (key_type, key_value, canonical_id))`,
+		`INSERT INTO identity_keys VALUES ('domain', 'old.example', 'org_OLD')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("opening an old database: %v", err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Tx(ctx, func(tx *store.Tx) error {
+		return tx.PutXref("org_NEW", canonical.EntityOrganization, canonical.ExternalRef{System: "sys-a", ObjectType: "org", ExternalID: "N1"}, t0)
+	}); err != nil {
+		t.Fatalf("writing after the upgrade: %v", err)
+	}
+	rows, err := s.CanonicalRows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		switch r.Table {
+		case "identity_keys":
+			if r.Cols["created_at"] != "" || r.Cols["updated_at"] != "" {
+				t.Errorf("a row from before the upgrade should have unknown timestamps, got %v", r.Cols)
+			}
+		case "identity_xref":
+			if r.Cols["created_at"] != "2026-12-09T10:00:00.000Z" {
+				t.Errorf("a row written after the upgrade should carry its time, got %v", r.Cols)
+			}
 		}
 	}
 }

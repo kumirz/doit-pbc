@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS identity_xref (
   system       TEXT NOT NULL,
   object_type  TEXT NOT NULL,
   external_id  TEXT NOT NULL,
+  created_at   INTEGER NOT NULL DEFAULT 0,
+  updated_at   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (system, object_type, external_id)
 );
 CREATE INDEX IF NOT EXISTS xref_by_canonical ON identity_xref (canonical_id, system);
@@ -44,6 +46,8 @@ CREATE TABLE IF NOT EXISTS identity_keys (
   key_type     TEXT NOT NULL,
   key_value    TEXT NOT NULL,
   canonical_id TEXT NOT NULL,
+  created_at   INTEGER NOT NULL DEFAULT 0,
+  updated_at   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_type, key_value, canonical_id)
 );
 
@@ -60,7 +64,9 @@ CREATE TABLE IF NOT EXISTS lifecycle_state (
   canonical_id    TEXT PRIMARY KEY,
   stage           TEXT NOT NULL,
   marketing_stage TEXT NOT NULL DEFAULT '',
-  deals           TEXT NOT NULL DEFAULT '{}'
+  deals           TEXT NOT NULL DEFAULT '{}',
+  created_at      INTEGER NOT NULL DEFAULT 0,
+  updated_at      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS canonical_record (
@@ -68,6 +74,7 @@ CREATE TABLE IF NOT EXISTS canonical_record (
   entity_type  TEXT    NOT NULL,
   fields       TEXT    NOT NULL,
   extensions   TEXT    NOT NULL DEFAULT '{}',
+  created_at   INTEGER NOT NULL DEFAULT 0,
   updated_at   INTEGER NOT NULL
 );
 

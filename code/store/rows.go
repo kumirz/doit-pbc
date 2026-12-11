@@ -39,7 +39,9 @@ func (r Row) Value() string {
 // is left out. Rows come back ordered by table, then key.
 func (s *Store) CanonicalRows(ctx context.Context) ([]Row, error) {
 	var rows []Row
+	// Every table ends with when the row was created and last updated.
 	add := func(table, key string, names []string, values ...string) {
+		names = append(names, "created_at", "updated_at")
 		cols := make(map[string]string, len(names))
 		for i, n := range names {
 			cols[n] = values[i]
@@ -47,10 +49,11 @@ func (s *Store) CanonicalRows(ctx context.Context) ([]Row, error) {
 		rows = append(rows, Row{Table: table, Key: key, Cols: cols, Order: names})
 	}
 
-	err := s.each(ctx, `SELECT canonical_id, entity_type, fields, extensions FROM canonical_record ORDER BY canonical_id`,
+	err := s.each(ctx, `SELECT canonical_id, entity_type, fields, extensions, created_at, updated_at FROM canonical_record ORDER BY canonical_id`,
 		func(scan func(...any) error) error {
 			var id, entity, fields, ext string
-			if err := scan(&id, &entity, &fields, &ext); err != nil {
+			var created, updated int64
+			if err := scan(&id, &entity, &fields, &ext, &created, &updated); err != nil {
 				return err
 			}
 			var fs map[string]string
@@ -70,35 +73,37 @@ func (s *Store) CanonicalRows(ctx context.Context) ([]Row, error) {
 					names, values = append(names, "ext."+ns+"."+k), append(values, fmt.Sprint(es[ns][k]))
 				}
 			}
-			add("canonical_record", id, names, values...)
+			add("canonical_record", id, names, append(values, stamp(created), stamp(updated))...)
 			return nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	err = s.each(ctx, `SELECT canonical_id, stage, marketing_stage, CASE WHEN deals = '{}' THEN '' ELSE deals END
+	err = s.each(ctx, `SELECT canonical_id, stage, marketing_stage, CASE WHEN deals = '{}' THEN '' ELSE deals END, created_at, updated_at
 		FROM lifecycle_state ORDER BY canonical_id`,
 		func(scan func(...any) error) error {
 			var id, stage, mkt, deals string
-			if err := scan(&id, &stage, &mkt, &deals); err != nil {
+			var created, updated int64
+			if err := scan(&id, &stage, &mkt, &deals, &created, &updated); err != nil {
 				return err
 			}
-			add("lifecycle_state", id, []string{"canonical_id", "stage", "marketing_stage", "deals"}, id, stage, mkt, deals)
+			add("lifecycle_state", id, []string{"canonical_id", "stage", "marketing_stage", "deals"}, id, stage, mkt, deals, stamp(created), stamp(updated))
 			return nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	err = s.each(ctx, `SELECT system, object_type, external_id, canonical_id, entity_type FROM identity_xref ORDER BY 1, 2, 3`,
+	err = s.each(ctx, `SELECT system, object_type, external_id, canonical_id, entity_type, created_at, updated_at FROM identity_xref ORDER BY 1, 2, 3`,
 		func(scan func(...any) error) error {
 			var sys, obj, ext, id, entity string
-			if err := scan(&sys, &obj, &ext, &id, &entity); err != nil {
+			var created, updated int64
+			if err := scan(&sys, &obj, &ext, &id, &entity, &created, &updated); err != nil {
 				return err
 			}
 			add("identity_xref", sys+"/"+obj+"/"+ext, []string{"system", "object_type", "external_id", "canonical_id", "entity_type"},
-				sys, obj, ext, id, entity)
+				sys, obj, ext, id, entity, stamp(created), stamp(updated))
 			return nil
 		})
 	if err != nil {
@@ -107,13 +112,14 @@ func (s *Store) CanonicalRows(ctx context.Context) ([]Row, error) {
 
 	// A key can point at several identities (that is an ambiguous match),
 	// so the canonical id is part of the row's key.
-	err = s.each(ctx, `SELECT key_type, key_value, canonical_id FROM identity_keys ORDER BY 1, 2, 3`,
+	err = s.each(ctx, `SELECT key_type, key_value, canonical_id, created_at, updated_at FROM identity_keys ORDER BY 1, 2, 3`,
 		func(scan func(...any) error) error {
 			var typ, val, id string
-			if err := scan(&typ, &val, &id); err != nil {
+			var created, updated int64
+			if err := scan(&typ, &val, &id, &created, &updated); err != nil {
 				return err
 			}
-			add("identity_keys", typ+"="+val+" "+id, []string{"key_type", "key_value", "canonical_id"}, typ, val, id)
+			add("identity_keys", typ+"="+val+" "+id, []string{"key_type", "key_value", "canonical_id"}, typ, val, id, stamp(created), stamp(updated))
 			return nil
 		})
 	if err != nil {
@@ -135,6 +141,16 @@ func (s *Store) each(ctx context.Context, query string, fn func(scan func(...any
 		}
 	}
 	return rs.Err()
+}
+
+// stamp renders a stored epoch-millisecond time as UTC with milliseconds,
+// so two writes in the same second still read as different. 0 means the
+// row predates the column, and shows as empty.
+func stamp(msec int64) string {
+	if msec == 0 {
+		return ""
+	}
+	return fromMS(msec).Format("2006-01-02T15:04:05.000Z")
 }
 
 func sortedKeys[V any](m map[string]V) []string {

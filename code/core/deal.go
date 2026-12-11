@@ -38,7 +38,7 @@ func (r *run) deal() (Outcome, error) {
 	}
 	if !known {
 		dealID = string(canonical.NewDealID(r.now))
-		if err := r.tx.PutXref(dealID, canonical.EntityDeal, r.c.Subject); err != nil {
+		if err := r.tx.PutXref(dealID, canonical.EntityDeal, r.c.Subject, r.now); err != nil {
 			return Outcome{}, err
 		}
 		if err := r.audit(dealID, "", Created, "new deal for "+orgID, nil); err != nil {
@@ -67,8 +67,7 @@ func (r *run) deal() (Outcome, error) {
 			rec.Extensions.Set(ns, k, v)
 		}
 	}
-	rec.UpdatedAt = r.now
-	if err := r.tx.PutRecord(dealID, rec); err != nil {
+	if err := r.tx.PutRecord(dealID, rec, r.now); err != nil {
 		return Outcome{}, err
 	}
 	if err := r.publishOutcome(dealID, orgID, prevOutcome, rec); err != nil {
@@ -93,7 +92,7 @@ func (r *run) deal() (Outcome, error) {
 		if err := r.lifecycle(orgID, &org, &ls, canonical.LifecycleReason{Kind: kind, DealID: &did}); err != nil {
 			return Outcome{}, err
 		}
-		if err := r.tx.PutRecord(orgID, org); err != nil {
+		if err := r.tx.PutRecord(orgID, org, r.now); err != nil {
 			return Outcome{}, err
 		}
 	}

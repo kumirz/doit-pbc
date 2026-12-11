@@ -96,15 +96,17 @@ func (t *Tx) GetLifecycle(id string) (LifecycleState, bool, error) {
 	return ls, true, nil
 }
 
-// PutLifecycle writes an Organization's lifecycle state.
-func (t *Tx) PutLifecycle(id string, ls LifecycleState) error {
+// PutLifecycle writes an Organization's lifecycle state at now: created_at
+// is set on the first write and kept, updated_at moves on every write.
+func (t *Tx) PutLifecycle(id string, ls LifecycleState, now time.Time) error {
 	deals, err := json.Marshal(ls.Deals)
 	if err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(`INSERT INTO lifecycle_state (canonical_id, stage, marketing_stage, deals) VALUES (?, ?, ?, ?)
-		ON CONFLICT (canonical_id) DO UPDATE SET stage = excluded.stage, marketing_stage = excluded.marketing_stage, deals = excluded.deals`,
-		id, string(ls.Stage), string(ls.MarketingStage), string(deals))
+	_, err = t.tx.Exec(`INSERT INTO lifecycle_state (canonical_id, stage, marketing_stage, deals, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (canonical_id) DO UPDATE SET stage = excluded.stage, marketing_stage = excluded.marketing_stage, deals = excluded.deals,
+		updated_at = excluded.updated_at`,
+		id, string(ls.Stage), string(ls.MarketingStage), string(deals), ms(now), ms(now))
 	return err
 }
 
@@ -141,8 +143,9 @@ func (t *Tx) GetRecord(id string) (Record, bool, error) {
 	return r, true, nil
 }
 
-// PutRecord writes a canonical record.
-func (t *Tx) PutRecord(id string, r Record) error {
+// PutRecord writes a canonical record at now: created_at is set on the
+// first write and kept, updated_at moves on every write.
+func (t *Tx) PutRecord(id string, r Record, now time.Time) error {
 	fields, err := json.Marshal(r.Fields)
 	if err != nil {
 		return err
@@ -154,8 +157,8 @@ func (t *Tx) PutRecord(id string, r Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(`INSERT INTO canonical_record (canonical_id, entity_type, fields, extensions, updated_at) VALUES (?, ?, ?, ?, ?)
+	_, err = t.tx.Exec(`INSERT INTO canonical_record (canonical_id, entity_type, fields, extensions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (canonical_id) DO UPDATE SET fields = excluded.fields, extensions = excluded.extensions, updated_at = excluded.updated_at`,
-		id, string(r.Entity), string(fields), string(ext), ms(r.UpdatedAt))
+		id, string(r.Entity), string(fields), string(ext), ms(now), ms(now))
 	return err
 }
