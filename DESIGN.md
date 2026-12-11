@@ -4,9 +4,9 @@
 
 Provides a unified identity for every Organization and Person across connected business systems, while managing their lifecycle progression from initial engagement to becoming a customer. It ensures consistent customer information, clear data ownership, and reliable lifecycle updates **across all integrated systems**.
 
+What it is not
 - Not a CRM or marketing tool: Sales and Marketing continue managing records in Salesforce and HubSpot.
 - Not a data repository for everything: Activities, emails, campaigns, notes, tasks, consent, and engagement data remain in their respective systems.
-- Not a billing or product service: Billing, quoting, and product usage are handled by other capabilities.
 - Not a reporting warehouse: It focuses on customer identity and lifecycle, not business analytics.
 - Not an automatic de-duplicator: Ambiguous identity matches are flagged for human review, never merged based on guesses.
 
