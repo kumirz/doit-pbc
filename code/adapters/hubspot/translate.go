@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -77,7 +78,19 @@ func (c Client) GetCompany(ctx context.Context, id string) (map[string]string, e
 }
 
 // Translator maps webhook events to canonical changes.
-type Translator struct{ API CompanyReader }
+type Translator struct {
+	API CompanyReader
+	// Trace, when set, is told each translation step as it is made: the
+	// HubSpot value, the canonical value it became, and why. pbc demo
+	// --verbose prints these; nil costs nothing.
+	Trace func(from, to, why string)
+}
+
+func (t Translator) step(from, to, why string) {
+	if t.Trace != nil {
+		t.Trace(from, to, why)
+	}
+}
 
 // Translate maps one webhook event. A creation event carries no
 // properties, so the company is re-read; a property change carries one.
@@ -96,20 +109,30 @@ func (t Translator) Translate(ctx context.Context, ev WebhookEvent) (canonical.S
 	if ev.SourceID == ownSourceID {
 		c.Origin = canonical.OriginPBC
 	}
+	t.step(fmt.Sprintf("eventId %d", ev.EventID), "sourceEventId "+c.SourceEventID, "the inbox's dedup key: a redelivery repeats it")
+	t.step(fmt.Sprintf("occurredAt %d", ev.OccurredAt), "occurredAt "+c.OccurredAt.Format(time.RFC3339),
+		"for staleness: an older change cannot overwrite a newer one")
+	if c.Origin == canonical.OriginPBC {
+		t.step(fmt.Sprintf("sourceId %q", ev.SourceID), "origin PBC", "the PBC's own app made this change: an echo candidate")
+	} else {
+		t.step(fmt.Sprintf("sourceId %q", ev.SourceID), "origin OTHER", "not the PBC's app ("+ownSourceID+"): a person or another system")
+	}
 	props := map[string]string{}
 	switch ev.SubscriptionType {
 	case "company.creation":
+		t.step("subscriptionType company.creation", "re-read company "+id, "the event carries only ids, no properties")
 		p, err := t.API.GetCompany(ctx, id)
 		if err != nil {
 			return c, fmt.Errorf("hubspot: re-read company %s: %w", id, err)
 		}
 		props = p
 	case "company.propertyChange":
+		t.step("subscriptionType company.propertyChange", "one property: "+ev.PropertyName, "the event carries the changed property only")
 		props[ev.PropertyName] = ev.PropertyValue
 	default:
 		return c, fmt.Errorf("hubspot: unsupported subscription %q", ev.SubscriptionType)
 	}
-	mapCompany(props, &c)
+	t.mapCompany(props, &c)
 	if len(c.Extensions) == 0 {
 		c.Extensions = nil
 	}
@@ -118,41 +141,64 @@ func (t Translator) Translate(ctx context.Context, ev WebhookEvent) (canonical.S
 
 func ptr[T any](v T) *T { return &v }
 
-func mapCompany(props map[string]string, c *canonical.SourceChange) {
+// mapCompany maps properties in name order: each maps on its own, so the
+// order changes nothing but keeps the trace the same from run to run.
+func (t Translator) mapCompany(props map[string]string, c *canonical.SourceChange) {
 	o := c.Organization
-	for k, v := range props {
+	names := make([]string, 0, len(props))
+	for k := range props {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		v := props[k]
+		from := fmt.Sprintf("%s %q", k, v)
 		switch k {
 		case "name":
 			o.Name = ptr(v)
+			t.step(from, fmt.Sprintf("name %q", v), "copied as is; the core decides whether HubSpot may set it")
 		case "domain":
 			if d, ok := canonical.NormalizeDomain(v); ok {
 				o.PrimaryDomain = ptr(d)
+				t.step(from, "primaryDomain "+d, "normalised; this is the identity match key")
 			} else if v == "" {
 				o.PrimaryDomain = ptr("")
+				t.step(from, "primaryDomain cleared", "the property was emptied")
+			} else {
+				t.step(from, "(dropped)", "free-mail or unparseable: never a match key")
 			}
 		case "industry":
 			sector, ok := industryIn[v]
+			why := "mapped to a sector (lossy); raw value kept in extensions.hubspot.industry"
 			if !ok {
 				sector = canonical.SectorOther
+				why = "not in the map, so OTHER; raw value kept in extensions.hubspot.industry"
 			}
 			o.IndustrySector = ptr(sector)
 			c.Extensions.Set(System, "industry", v)
+			t.step(from, "industrySector "+string(sector), why)
 		case "numberofemployees":
 			if n, err := strconv.Atoi(v); err == nil {
 				if band, ok := canonical.BandFor(n); ok {
 					o.EmployeeBand = ptr(band)
+					t.step(from, "employeeBand "+string(band), "a headcount becomes a band")
 				}
 			}
 		case "lifecyclestage":
 			if stage, ok := lifecycleIn[v]; ok {
 				o.MarketingStage = ptr(stage)
+				t.step(from, "marketingStage "+string(stage), "a marketing signal only: the PBC derives the lifecycle itself")
 			} else if v == "other" || v == "" {
 				c.Extensions.Set(System, "lifecyclestage", v) // ambiguous: ignored, never a decision
+				t.step(from, "extensions.hubspot.lifecyclestage", "ambiguous: kept, never used for a decision")
 			} else {
 				// A custom stage (numeric id) has no canonical meaning: keep it
 				// raw and let the core park the change. Never guess.
 				c.Unmapped = append(c.Unmapped, canonical.UnmappedValue{Field: canonical.FieldMarketingStage, Raw: v})
+				t.step(from, "unmapped", "a custom stage with no canonical meaning: the core will park the change")
 			}
+		default:
+			t.step(from, "(ignored)", "not a property the PBC maps")
 		}
 	}
 }

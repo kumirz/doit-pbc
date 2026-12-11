@@ -23,7 +23,7 @@ go test ./...                       # every package, about 3 seconds
 go test -v ./e2e                    # the closed-won end-to-end suite, test by test
 go run ./cmd/pbc demo               # replays the closed-won story, then prints the record's history
 go run ./cmd/pbc demo --step        # the same, waiting for Enter before each step: for presenting it live
-go run ./cmd/pbc demo --verbose     # also prints each vendor event, its canonical SourceChange, and the canonical rows it changed
+go run ./cmd/pbc demo --verbose     # also prints each vendor event, how the adapter translated it, and the canonical rows it changed
 go run ./cmd/pbc history acme.com   # "why is this record the way it is?" (a domain or an org_ id)
 go run ./cmd/pbc events             # the published event feed, one JSON envelope per line
 go run ./cmd/pbc parked             # everything waiting for a person: parked changes, parked or dead-lettered writes
@@ -32,7 +32,7 @@ go run ./cmd/pbc parked             # everything waiting for a person: parked ch
 `demo` writes `pbc.db` in the current folder (replaced on each run); `--db` picks another file. With `--step` it stops before each of the seven steps and before the closing history; if input ends, it runs on to the end. With `--verbose`, each change shows three things:
 
 - the vendor event exactly as sent;
-- the `SourceChange` the adapter made of it;
+- how the adapter translated it, one line per mapping: the vendor value, the canonical value it became, and why (e.g. `Website "https://www.acme.com/en" → primaryDomain acme.com`), including the re-reads it made;
 - the canonical rows it touched, as one table per SQLite table with its real columns: `+` for a new row, `was`/`now` for an update, or `no canonical change`. The organization and deal tables are up to about 215 characters wide, so present them full-screen or with a smaller font.
 
 The two flags combine: `demo --step --verbose`.

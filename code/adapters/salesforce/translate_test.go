@@ -289,3 +289,51 @@ func TestSourceParksUntranslatableEventAndContinues(t *testing.T) {
 		t.Fatalf("note = %q, want the translator's reason", got[0].Note)
 	}
 }
+
+// traced returns a translator that records each translation step as
+// "from → to".
+func traced(org *salesforce.FakeOrg) (salesforce.Translator, *[]string) {
+	var steps []string
+	tr := newTranslator(org)
+	tr.Trace = func(from, to, why string) { steps = append(steps, from+" → "+to) }
+	return tr, &steps
+}
+
+func hasSteps(t *testing.T, steps []string, want ...string) {
+	t.Helper()
+	all := strings.Join(steps, "\n")
+	for _, w := range want {
+		if !strings.Contains(all, w) {
+			t.Errorf("no translation step %q in:\n%s", w, all)
+		}
+	}
+}
+
+func TestTraceShowsEachAccountMapping(t *testing.T) {
+	tr, steps := traced(salesforce.NewFakeOrg())
+	translateOne(t, tr, "account_create.json")
+	hasSteps(t, *steps,
+		"changeType CREATE on Account → kind ORGANIZATION_OBSERVED",
+		"transactionKey:sequenceNumber:recordId → sourceEventId 0004c3e1-7a2b-41f8-a1a7-3b4c5d6e7f80:1:"+acmeAccount,
+		"commitTimestamp 1796806800000 → occurredAt 2026-12-09T09:00:00Z",
+		`changeOrigin "com/salesforce/api/soap/62.0;client=SfdcInternalAPI/" → origin OTHER`,
+		`Name "Acme Inc" → name "Acme Inc"`,
+		`Website "https://www.acme.com/en" → primaryDomain acme.com`,
+		`Industry "Technology" → industrySector TECHNOLOGY`,
+		"NumberOfEmployees 120 → employeeBand B51_200",
+		`BillingCountryCode "GB" → countryCode GB`,
+	)
+}
+
+func TestTraceShowsOpportunityRereadAndOutcome(t *testing.T) {
+	tr, steps := traced(orgWithOpportunity())
+	translateOne(t, tr, "opportunity_closed_won.json")
+	hasSteps(t, *steps,
+		"changeType UPDATE on Opportunity → kind DEAL_OBSERVED",
+		"event has no AccountId → re-read Opportunity "+acmeOpp,
+		`AccountId "`+acmeAccount+`" → organizationRef salesforce/Account/`+acmeAccount,
+		`StageName "Closed Won" → stage CLOSED`,
+		"IsClosed true, IsWon true → outcome WON",
+		"CloseDate 20796 → closedOn 2026-12-09",
+	)
+}

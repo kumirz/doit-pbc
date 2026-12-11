@@ -164,6 +164,29 @@ type narrator struct {
 	a       *app.App
 	pause   *bufio.Reader
 	verbose bool
+	steps   []traceStep // translation steps of the change being ingested
+}
+
+// traceStep is one mapping an adapter made: a vendor value, the canonical
+// value it became, and why.
+type traceStep struct{ from, to, why string }
+
+func (n *narrator) record(from, to, why string) { n.steps = append(n.steps, traceStep{from, to, why}) }
+
+// printSteps prints the adapter's translation steps, arrows aligned, and
+// starts the next change with none.
+func (n *narrator) printSteps(source canonical.SystemID) {
+	wf, wt := 0, 0
+	for _, s := range n.steps {
+		wf = max(wf, utf8.RuneCountInString(s.from))
+		wt = max(wt, utf8.RuneCountInString(s.to))
+	}
+	fmt.Fprintf(n.out, "   adapter translation (%s):\n", source)
+	for _, s := range n.steps {
+		fmt.Fprintf(n.out, "      %s%s → %s%s  %s\n", s.from, strings.Repeat(" ", wf-utf8.RuneCountInString(s.from)),
+			s.to, strings.Repeat(" ", wt-utf8.RuneCountInString(s.to)), s.why)
+	}
+	n.steps = nil
 }
 
 // wait shows a prompt naming what comes next and blocks until Enter. When
@@ -190,7 +213,7 @@ func (n *narrator) ingest(ctx context.Context, src ports.Source) error {
 	return src.Run(ctx, func(c canonical.SourceChange) error {
 		var before []store.Row
 		if n.verbose {
-			fmt.Fprintf(n.out, "   adapter → canonical SourceChange:\n%s\n", indentJSON(pruneNulls(c)))
+			n.printSteps(c.Source)
 			var err error
 			if before, err = n.a.Store.CanonicalRows(ctx); err != nil {
 				return err
@@ -238,7 +261,11 @@ func (n *narrator) sf(ctx context.Context, name string) error {
 		return err
 	}
 	n.vendorEvent("Salesforce Change Data Capture", raw)
-	return n.ingest(ctx, salesforce.Source{Events: []salesforce.ChangeEvent{ev}, Translator: n.a.SFTranslator})
+	tr := n.a.SFTranslator
+	if n.verbose {
+		tr.Trace = n.record
+	}
+	return n.ingest(ctx, salesforce.Source{Events: []salesforce.ChangeEvent{ev}, Translator: tr})
 }
 
 // hsFixture delivers one recorded HubSpot webhook from the fixtures.
@@ -271,48 +298,11 @@ func (n *narrator) hs(ctx context.Context, evs ...hubspot.WebhookEvent) error {
 
 func (n *narrator) hsRaw(ctx context.Context, ev hubspot.WebhookEvent, raw []byte) error {
 	n.vendorEvent("HubSpot webhook", raw)
-	return n.ingest(ctx, hubspot.WebhookSource{Events: []hubspot.WebhookEvent{ev}, Translator: n.a.HSTranslator})
-}
-
-// indentJSON renders v as indented JSON, shifted right to sit under a step.
-func indentJSON(v any) string {
-	b, err := json.MarshalIndent(v, "      ", "  ")
-	if err != nil {
-		return "      " + err.Error()
+	tr := n.a.HSTranslator
+	if n.verbose {
+		tr.Trace = n.record
 	}
-	return "      " + string(b)
-}
-
-// pruneNulls round-trips v through JSON and drops null members, so a
-// SourceChange shows only the fields the adapter actually set.
-func pruneNulls(v any) any {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var x any
-	if err := json.Unmarshal(b, &x); err != nil {
-		return v
-	}
-	var prune func(any) any
-	prune = func(x any) any {
-		switch t := x.(type) {
-		case map[string]any:
-			for k, e := range t {
-				if e == nil {
-					delete(t, k)
-				} else {
-					t[k] = prune(e)
-				}
-			}
-		case []any:
-			for i, e := range t {
-				t[i] = prune(e)
-			}
-		}
-		return x
-	}
-	return prune(x)
+	return n.ingest(ctx, hubspot.WebhookSource{Events: []hubspot.WebhookEvent{ev}, Translator: tr})
 }
 
 // gridLine is one line of a printed table: an op (+ created, - removed,

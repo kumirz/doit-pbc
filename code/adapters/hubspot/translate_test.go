@@ -3,6 +3,7 @@ package hubspot_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"doit-pbc/adapters/hubspot"
@@ -132,5 +133,33 @@ func TestWebhookSourceParksUntranslatableAndContinues(t *testing.T) {
 	}
 	if got[1].Kind != canonical.KindOrganizationObserved {
 		t.Fatalf("the name change after it was not processed: %+v", got[1])
+	}
+}
+
+func TestTraceShowsRereadAndEachProperty(t *testing.T) {
+	tr, api := translator(t)
+	api.PutCompany("9001", map[string]string{"name": "Acme", "domain": "acme.com", "lifecyclestage": "salesqualifiedlead"})
+	var steps []string
+	tr.Trace = func(from, to, why string) { steps = append(steps, from+" → "+to) }
+	if _, err := tr.Translate(context.Background(), load(t, "webhook_company_creation.json")); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(steps, "\n")
+	for _, w := range []string{
+		"subscriptionType company.creation → re-read company 9001",
+		"eventId 1001 → sourceEventId 1001",
+		"occurredAt 1796807700000 → occurredAt 2026-12-09T09:15:00Z",
+		`sourceId "userId:7812345" → origin OTHER`,
+		`domain "acme.com" → primaryDomain acme.com`,
+		`lifecyclestage "salesqualifiedlead" → marketingStage SALES_QUALIFIED`,
+		`name "Acme" → name "Acme"`,
+	} {
+		if !strings.Contains(all, w) {
+			t.Errorf("no translation step %q in:\n%s", w, all)
+		}
+	}
+	// Properties are mapped in name order, so the trace reads the same every run.
+	if d, l, n := strings.Index(all, `domain "`), strings.Index(all, `lifecyclestage "`), strings.Index(all, `name "`); !(d < l && l < n) {
+		t.Errorf("properties traced out of name order:\n%s", all)
 	}
 }

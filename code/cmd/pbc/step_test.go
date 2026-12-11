@@ -107,14 +107,17 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 		step int
 		want []string
 	}{
-		{1, []string{"vendor event", "ChangeEventHeader", "001Hs000034AcmeAAA", `"Website": "https://www.acme.com/en"`, `"commitNumber"`, "SourceChange", "Acme Inc",
+		{1, []string{"vendor event", "ChangeEventHeader", "001Hs000034AcmeAAA", `"Website": "https://www.acme.com/en"`, `"commitNumber"`, "adapter translation (salesforce)",
+			`Website "https://www.acme.com/en" → primaryDomain acme.com`, "NumberOfEmployees 120 → employeeBand B51_200", "Acme Inc",
 			"canonical_record (ORGANIZATION)", "│ op │ canonical_id │ entity_type │", "│ + │ org_", "│ Acme Inc │",
 			"identity_xref", "│ op │ system │ object_type │ external_id │ canonical_id │ entity_type │",
 			"│ + │ salesforce │ Account │ 001Hs000034AcmeAAA │ org_",
 			"identity_keys", "│ op │ key_type │ key_value │ canonical_id │", "│ + │ domain │ acme.com │ org_"}},
-		{2, []string{"company.creation", `"changeFlag": "CREATED"`, "│ + │ hubspot │ company │ 9001 │ org_",
+		{2, []string{"company.creation", `"changeFlag": "CREATED"`, "adapter translation (hubspot)",
+			"subscriptionType company.creation → re-read company 9001", `lifecyclestage "salesqualifiedlead" → marketingStage SALES_QUALIFIED`, "│ + │ hubspot │ company │ 9001 │ org_",
 			"lifecycle_state", "│ op │ canonical_id │ stage │ marketing_stage │ deals │", "│ was │ org_", "│ now │ org_", "│ lifecycleStage │ marketingStage │ name │", "│ SALES_QUALIFIED │ SALES_QUALIFIED │"}},
 		{3, []string{"canonical_record (DEAL)", "│ + │ deal_", "│ Acme - Platform 2027 │", "ACTIVE_DEAL"}},
+		{4, []string{"event has no AccountId → re-read Opportunity 006Hs00000AcmeQ1AAC", "IsClosed true, IsWon true → outcome WON"}},
 		{5, []string{"vendor event", "no canonical change"}},
 	}
 	for _, c := range checks {
@@ -123,6 +126,9 @@ func TestDemoVerboseShowsPayloadAndCanonicalChanges(t *testing.T) {
 				t.Errorf("step %d lacks %q:\n%s", c.step, w, s[c.step])
 			}
 		}
+	}
+	if strings.Contains(out.String(), `"sourceEventId":`) {
+		t.Errorf("demo --verbose still prints the SourceChange object; it should show the translation steps instead")
 	}
 }
 
