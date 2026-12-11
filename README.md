@@ -4,29 +4,17 @@
 
 | Path | What |
 |---|---|
-| [`DESIGN.md`](DESIGN.md) | Part A, the design |
-| [`code/`](code) | Part B, Source code and tests, see [demo walkthrough](docs/demo-walkthrough.md) for guideline |
-| [`code/schema/canonical/v1/`](code/schema/canonical/v1) | Part B, The canonical schema in machine-readable form (JSON Schema) |
-| [`README.md`](README.md)  | Part C, How to run it and run the test, what I built, what I stubbed, and what I cut for time |
-| [`AI_USAGE.md`](AI_USAGE.md) | Part C, An honest note on how I used AI tools.|
+| [`DESIGN.md`](DESIGN.md) | **Part A**, the design |
+| [`code/`](code) | **Part B**, Source code and tests, see [demo walkthrough](docs/demo-walkthrough.md) for guideline |
+| [`code/schema/canonical/v1/`](code/schema/canonical/v1) | **Part B**, The canonical schema in machine-readable form (JSON Schema) |
+| [`README.md`](README.md)  | **Part C**, How to run it and run the test, what I built, what I stubbed, and what I cut for time |
+| [`AI_USAGE.md`](AI_USAGE.md) | **Part C**, An honest note on how I used AI tools.|
 | [`Dockerfile`](Dockerfile), [`compose.yml`](compose.yml) | Build and run the slice without Go installed |
 
-## Reference Architecture 
+## Reference architecture 
 ![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](docs/images/pbc-architecture.png)
-## Demo Tech stack
 
-| Layer | What the demo uses |
-| --- | --- |
-| Language | Go 1.24, standard library first (`net/http`, `log/slog`) |
-| Storage | SQLite through `modernc.org/sqlite`, one file, `pbc.db` |
-| Vendors | In-process fakes: an in-memory Salesforce org, and HubSpot's CRM v3 API served over real HTTP (`httptest`), so status codes, `Retry-After` and timeouts behave as they would in production. Events are recorded payloads in `code/fixtures/` |
-| Demo | The `pbc` CLI: `demo` (`--step`, `--verbose`, `--width`), `history`, `events`, `parked` |
-| Tests | `go test`: unit tests, end-to-end tests in `code/e2e/`, and the race detector |
-| Packaging | Docker multi-stage build: `golang:1.24` to build and test, `gcr.io/distroless/static-debian12:nonroot` to run (21 MB); `compose.yml` adds a `pbc-data` volume and a `test` profile |
-
-The production design (DESIGN.md) swaps SQLite for PostgreSQL; the code reaches the database only through `code/store/`.
-
-## Run it
+## How to run demo app
 
 The same commands work two ways. Pick one.
 
@@ -51,7 +39,7 @@ docker compose run --rm pbc demo --step --verbose    # go run ./cmd/pbc demo --s
 docker compose run --rm -T pbc demo --verbose --width 0 | less -S   # go run ./cmd/pbc demo --verbose --width 0 | less -S
 ```
 
-## Demo walkthrough
+## Walkthrough
 
 [`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's eleven steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
 
@@ -72,6 +60,19 @@ Read it alongside `pbc demo` to see why each outcome (`APPLIED`, `DUPLICATE`, `R
 | 5 | Idempotent event processing and vendor updates | Inbox uniqueness, effect checks, canonical ID-based writes |
 | 6 | End-to-end, failure, retry, and core unit tests | `code/e2e/`, `code/core/` |
 | 7 | Auditable decisions, structured logs, and visibility into items requiring manual review | `audit_log`, `pbc history`, `pbc parked`, structured `slog` logs |
+
+## Tech stack
+
+| Layer | What the demo uses |
+| --- | --- |
+| Language | Go 1.24, standard library first (`net/http`, `log/slog`) |
+| Storage | SQLite through `modernc.org/sqlite`, one file, `pbc.db` |
+| Vendors | In-process fakes: an in-memory Salesforce org, and HubSpot's CRM v3 API served over real HTTP (`httptest`), so status codes, `Retry-After` and timeouts behave as they would in production. Events are recorded payloads in `code/fixtures/` |
+| Demo | The `pbc` CLI: `demo` (`--step`, `--verbose`, `--width`), `history`, `events`, `parked` |
+| Tests | `go test`: unit tests, end-to-end tests in `code/e2e/`, and the race detector |
+| Packaging | Docker multi-stage build: `golang:1.24` to build and test, `gcr.io/distroless/static-debian12:nonroot` to run (21 MB); `compose.yml` adds a `pbc-data` volume and a `test` profile |
+
+The production design (DESIGN.md) swaps SQLite for PostgreSQL; the code reaches the database only through `code/store/`.
 
 ## Stubbed
 
@@ -106,7 +107,7 @@ Incorrect identity matching can associate records with the wrong organization or
 - Validate handling of subsidiaries, shared domains, generic emails, and duplicate records.
 - Confirm who owns the resolution of identity conflicts.
 
-### 2. Lifecycle model fits actual Salesforce and HubSpot workflows**
+### 2. Lifecycle model fits actual Salesforce and HubSpot workflows
 #### Assumption
 A single canonical lifecycle model can accurately represent how Sales and Marketing manage Organizations and Persons across both platforms.
 
@@ -122,7 +123,7 @@ The PBC could enforce a lifecycle model that looks consistent technically but do
 - Test multiple deals, lost deals, re-engagement, and returning customer scenarios.
 - Get agreement from RevOps, Sales Ops, and Marketing Ops before enforcing the model.
 
-### 3. Operational teams can handle conflicts and failures at scale**
+### 3. Operational teams can handle conflicts and failures at scale
 #### Assumption 
 The proposed monitoring, retry, reconciliation, and manual review mechanisms are sufficient to keep the service reliable in production.
 
@@ -138,6 +139,6 @@ A technically reliable service can become operationally unsustainable if identit
 - Establish response and resolution targets.
 - Test recovery from prolonged vendor outages and large backlogs.
 - Define dashboards and alerts for synchronization health and data consistency.
-- 
+  
 ## AI tools were used
-See [AI_USAGE.md](AI_USAGE.md).
+See: [AI_USAGE.md](AI_USAGE.md).
