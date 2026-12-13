@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -127,20 +128,27 @@ func (t *Tx) GetRecord(id string) (Record, bool, error) {
 	var r Record
 	var entity, fields, ext string
 	var at int64
-	err := t.tx.QueryRow(`SELECT entity_type, fields, extensions, updated_at FROM canonical_record WHERE canonical_id = ?`, id).
-		Scan(&entity, &fields, &ext, &at)
+	var version int
+	err := t.tx.QueryRow(`SELECT entity_type, fields, extensions, updated_at, format_version FROM canonical_record WHERE canonical_id = ?`, id).
+		Scan(&entity, &fields, &ext, &at, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{Fields: map[canonical.Field]string{}, Extensions: canonical.Extensions{}}, false, nil
 	}
 	if err != nil {
 		return r, false, err
 	}
+	// An older row is brought up to date here, so nothing above the store
+	// ever sees an old shape. PutRecord then writes it back as current.
+	doc, err := recordFormat.upgrade(recordDoc{Fields: []byte(fields), Extensions: []byte(ext)}, version)
+	if err != nil {
+		return r, false, fmt.Errorf("canonical record %s: %w", id, err)
+	}
 	r.Entity, r.UpdatedAt = canonical.EntityType(entity), fromMS(at)
 	r.Fields, r.Extensions = map[canonical.Field]string{}, canonical.Extensions{}
-	if err := json.Unmarshal([]byte(fields), &r.Fields); err != nil {
+	if err := json.Unmarshal(doc.Fields, &r.Fields); err != nil {
 		return r, false, err
 	}
-	if err := json.Unmarshal([]byte(ext), &r.Extensions); err != nil {
+	if err := json.Unmarshal(doc.Extensions, &r.Extensions); err != nil {
 		return r, false, err
 	}
 	return r, true, nil
@@ -150,6 +158,9 @@ func (t *Tx) GetRecord(id string) (Record, bool, error) {
 // first write and kept; updated_at moves only when the fields or
 // extensions differ (json.Marshal sorts map keys, so equal content is
 // equal text), so rewriting the same record is not recorded as a change.
+// It always writes RecordFormat, so a row read at an older format is
+// stored as current the next time it is put; that rewrite counts as a
+// change, since the stored row is different.
 func (t *Tx) PutRecord(id string, r Record, now time.Time) error {
 	fields, err := json.Marshal(r.Fields)
 	if err != nil {
@@ -162,9 +173,11 @@ func (t *Tx) PutRecord(id string, r Record, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(`INSERT INTO canonical_record (canonical_id, entity_type, fields, extensions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (canonical_id) DO UPDATE SET fields = excluded.fields, extensions = excluded.extensions, updated_at = excluded.updated_at
-		WHERE canonical_record.fields IS NOT excluded.fields OR canonical_record.extensions IS NOT excluded.extensions`,
-		id, string(r.Entity), string(fields), string(ext), ms(now), ms(now))
+	_, err = t.tx.Exec(`INSERT INTO canonical_record (canonical_id, entity_type, fields, extensions, created_at, updated_at, format_version) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (canonical_id) DO UPDATE SET fields = excluded.fields, extensions = excluded.extensions, updated_at = excluded.updated_at,
+		format_version = excluded.format_version
+		WHERE canonical_record.fields IS NOT excluded.fields OR canonical_record.extensions IS NOT excluded.extensions
+		OR canonical_record.format_version IS NOT excluded.format_version`,
+		id, string(r.Entity), string(fields), string(ext), ms(now), ms(now), recordFormat.current)
 	return err
 }

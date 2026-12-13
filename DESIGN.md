@@ -237,6 +237,7 @@ erDiagram
         VARCHAR extensions "JSON, vendor-only data"
         TIMESTAMP created_at
         TIMESTAMP updated_at
+        INTEGER format_version "storage format of fields and extensions"
     }
     identity_xref {
         VARCHAR system PK "salesforce, hubspot"
@@ -291,6 +292,7 @@ erDiagram
         TIMESTAMP next_attempt_at "backoff"
         VARCHAR last_error
         TIMESTAMP created_at
+        INTEGER format_version "storage format of payload"
     }
     audit_log {
         BIGINT id PK

@@ -35,50 +35,71 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
-	if err := addTimestampColumns(db); err != nil {
+	if err := addMissingColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
 	return &Store{db: db}, nil
 }
 
-// timestampTables are the canonical tables that record when each row was
-// created and last updated, in epoch milliseconds.
-var timestampTables = []string{"canonical_record", "lifecycle_state", "identity_xref", "identity_keys"}
+// addedColumns are columns that arrived after their table did, with the
+// definition each is added with. CREATE TABLE IF NOT EXISTS leaves an
+// existing table alone, so a database made before a column existed gets it
+// here. Existing rows take the default:
+//
+//   - created_at and updated_at: 0, which reads as "unknown".
+//   - format_version: 1, the only format that existed before the column,
+//     so an old row is read as exactly what it is.
+var addedColumns = []struct{ table, column, def string }{
+	{"canonical_record", "created_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"canonical_record", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"lifecycle_state", "created_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"lifecycle_state", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"identity_xref", "created_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"identity_xref", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"identity_keys", "created_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"identity_keys", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"canonical_record", "format_version", "INTEGER NOT NULL DEFAULT 1"},
+	{"outbox", "format_version", "INTEGER NOT NULL DEFAULT 1"},
+}
 
-// addTimestampColumns brings a database made before created_at and
-// updated_at existed up to date. CREATE TABLE IF NOT EXISTS leaves an
-// existing table alone, so the columns are added here; rows that predate
-// them get 0, which reads as "unknown".
-func addTimestampColumns(db *sql.DB) error {
-	for _, table := range timestampTables {
-		have := map[string]bool{}
-		rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				rows.Close()
+// addMissingColumns adds every column in addedColumns that its table lacks.
+func addMissingColumns(db *sql.DB) error {
+	have := map[string]map[string]bool{}
+	for _, c := range addedColumns {
+		if have[c.table] == nil {
+			cols, err := columnsOf(db, c.table)
+			if err != nil {
 				return err
 			}
-			have[name] = true
+			have[c.table] = cols
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		if have[c.table][c.column] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.def); err != nil {
 			return err
 		}
-		for _, col := range []string{"created_at", "updated_at"} {
-			if have[col] {
-				continue
-			}
-			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
-				return err
-			}
-		}
+		have[c.table][c.column] = true
 	}
 	return nil
+}
+
+func columnsOf(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
 }
 
 // Close closes the database.

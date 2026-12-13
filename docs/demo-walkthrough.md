@@ -361,7 +361,7 @@ sequenceDiagram
 | Adapter | Each carries sourceId `integration:4242`, so the origin is `PBC`. | [`adapters/hubspot/translate.go:109-111`](../code/adapters/hubspot/translate.go#L109-L111) |
 | Inbox | Five new rows. | [`store/inbox.go:25-31`](../code/store/inbox.go#L25-L31) |
 | Identity | Company 9001 is linked by xref. | [`core/identity.go:18-20`](../code/core/identity.go#L18-L20) |
-| **Ownership** | The origin is `PBC` and the value's hash is one of the last 8 the PBC wrote to that field, so `SKIPPED_ECHO`. An inbound stage is compared with what was written as lifecycleStage. The canonical_id change maps to no canonical field: `SKIPPED_NO_CHANGE`. | [`core/ownership.go:78-97`](../code/core/ownership.go#L78-L97), [`core/decisions.go:56-61`](../code/core/decisions.go#L56-L61), [`store/state.go:25`](../code/store/state.go#L25) |
+| **Ownership** | The origin is `PBC` and the value's hash is one of the last 8 the PBC wrote to that field, so `SKIPPED_ECHO`. An inbound stage is compared with what was written as lifecycleStage. The canonical_id change maps to no canonical field: `SKIPPED_NO_CHANGE`. | [`core/ownership.go:78-97`](../code/core/ownership.go#L78-L97), [`core/decisions.go:56-61`](../code/core/decisions.go#L56-L61), [`store/state.go:26`](../code/store/state.go#L26) |
 | Lifecycle | Echoes stop before it. The canonical_id change passes through with nothing to derive. | |
 | Commit | Audit rows only. With no write queued, HubSpot has nothing to send back: the loop ends. | |
 | Dispatcher, HubSpot | Nothing due; unchanged at Acme Inc, customer. | |

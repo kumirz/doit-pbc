@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"doit-pbc/canonical"
@@ -22,17 +23,24 @@ const (
 // EnqueueWrite queues a vendor write, in the same transaction as the state
 // change that caused it. A write still pending for the same target and
 // record absorbs it (later values win) and keeps its place and backoff, so
-// an older value waiting on a retry can never land after a newer one.
+// an older value waiting on a retry can never land after a newer one. The
+// pending payload is read at its own format and rewritten at WriteFormat; a
+// pending write in a newer format is ErrNewerFormat, which rolls the whole
+// change back rather than merge into a shape this code does not know.
 func (t *Tx) EnqueueWrite(w canonical.OutboundWrite, now time.Time) (int64, error) {
 	var id int64
 	var raw string
-	err := t.tx.QueryRow(`SELECT id, payload FROM outbox WHERE kind = 'VENDOR_WRITE' AND status = ? AND target = ? AND subject_id = ?
-		ORDER BY id LIMIT 1`, WritePending, string(w.Target), w.CanonicalID).Scan(&id, &raw)
+	var version int
+	err := t.tx.QueryRow(`SELECT id, payload, format_version FROM outbox WHERE kind = 'VENDOR_WRITE' AND status = ? AND target = ? AND subject_id = ?
+		ORDER BY id LIMIT 1`, WritePending, string(w.Target), w.CanonicalID).Scan(&id, &raw, &version)
 	switch {
 	case err == nil:
 		var pending canonical.OutboundWrite
-		if err := json.Unmarshal([]byte(raw), &pending); err != nil {
-			return 0, err
+		if err := decodeWrite([]byte(raw), version, &pending); err != nil {
+			return 0, fmt.Errorf("pending outbox write %d: %w", id, err)
+		}
+		if pending.Fields == nil {
+			pending.Fields = map[canonical.Field]string{}
 		}
 		for f, v := range w.Fields {
 			pending.Fields[f] = v
@@ -44,7 +52,7 @@ func (t *Tx) EnqueueWrite(w canonical.OutboundWrite, now time.Time) (int64, erro
 		if err != nil {
 			return 0, err
 		}
-		_, err = t.tx.Exec(`UPDATE outbox SET payload = ? WHERE id = ?`, string(merged), id)
+		_, err = t.tx.Exec(`UPDATE outbox SET payload = ?, format_version = ? WHERE id = ?`, string(merged), writeFormat.current, id)
 		return id, err
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, err
@@ -53,8 +61,8 @@ func (t *Tx) EnqueueWrite(w canonical.OutboundWrite, now time.Time) (int64, erro
 	if err != nil {
 		return 0, err
 	}
-	res, err := t.tx.Exec(`INSERT INTO outbox (kind, target, subject_id, payload, status, next_attempt_at, created_at)
-		VALUES ('VENDOR_WRITE', ?, ?, ?, ?, ?, ?)`, string(w.Target), w.CanonicalID, string(payload), WritePending, ms(now), ms(now))
+	res, err := t.tx.Exec(`INSERT INTO outbox (kind, target, subject_id, payload, status, next_attempt_at, created_at, format_version)
+		VALUES ('VENDOR_WRITE', ?, ?, ?, ?, ?, ?, ?)`, string(w.Target), w.CanonicalID, string(payload), WritePending, ms(now), ms(now), writeFormat.current)
 	if err != nil {
 		return 0, err
 	}
@@ -80,8 +88,8 @@ func (t *Tx) EnqueueEvent(eventType, traceID string, subject canonical.Subject, 
 	if err != nil {
 		return env, err
 	}
-	_, err = t.tx.Exec(`INSERT INTO outbox (kind, subject_id, sequence, payload, status, created_at) VALUES ('EVENT', ?, ?, ?, ?, ?)`,
-		subject.ID, seq, string(payload), eventPublished, ms(now))
+	_, err = t.tx.Exec(`INSERT INTO outbox (kind, subject_id, sequence, payload, status, created_at, format_version) VALUES ('EVENT', ?, ?, ?, ?, ?, ?)`,
+		subject.ID, seq, string(payload), eventPublished, ms(now), eventFormat.current)
 	return env, err
 }
 
@@ -104,11 +112,12 @@ func scanWrites(rows interface {
 		var w OutboxWrite
 		var id, next int64
 		var payload string
-		if err := rows.Scan(&id, &payload, &w.Attempts, &next, &w.Status, &w.LastError); err != nil {
+		var version int
+		if err := rows.Scan(&id, &payload, &w.Attempts, &next, &w.Status, &w.LastError, &version); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(payload), &w.OutboundWrite); err != nil {
-			return nil, err
+		if err := decodeWrite([]byte(payload), version, &w.OutboundWrite); err != nil {
+			return nil, fmt.Errorf("outbox write %d: %w", id, err)
 		}
 		w.OutboxID, w.NextAttemptAt = id, fromMS(next)
 		out = append(out, w)
@@ -116,10 +125,14 @@ func scanWrites(rows interface {
 	return out, rows.Err()
 }
 
-// DueWrites returns pending vendor writes whose next attempt is due.
+// DueWrites returns pending vendor writes whose next attempt is due. A write
+// queued by newer code (format above WriteFormat) is left for that code to
+// deliver: during a rolling deploy an old dispatcher skips it instead of
+// stopping every delivery on it.
 func (s *Store) DueWrites(ctx context.Context, now time.Time, limit int) ([]OutboxWrite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error FROM outbox
-		WHERE kind = 'VENDOR_WRITE' AND status = ? AND next_attempt_at <= ? ORDER BY id LIMIT ?`, WritePending, ms(now), limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version FROM outbox
+		WHERE kind = 'VENDOR_WRITE' AND status = ? AND next_attempt_at <= ? AND format_version <= ? ORDER BY id LIMIT ?`,
+		WritePending, ms(now), writeFormat.current, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +142,7 @@ func (s *Store) DueWrites(ctx context.Context, now time.Time, limit int) ([]Outb
 
 // Writes returns every vendor write, oldest first (for tests and operators).
 func (s *Store) Writes(ctx context.Context) ([]OutboxWrite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error FROM outbox
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version FROM outbox
 		WHERE kind = 'VENDOR_WRITE' ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -166,7 +179,7 @@ type EventRow struct {
 
 // Events returns published events after a cursor, in publication order.
 func (s *Store) Events(ctx context.Context, afterID int64, limit int) ([]EventRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, payload FROM outbox WHERE kind = 'EVENT' AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, format_version FROM outbox WHERE kind = 'EVENT' AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +188,12 @@ func (s *Store) Events(ctx context.Context, afterID int64, limit int) ([]EventRo
 	for rows.Next() {
 		var r EventRow
 		var payload string
-		if err := rows.Scan(&r.Cursor, &payload); err != nil {
+		var version int
+		if err := rows.Scan(&r.Cursor, &payload, &version); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(payload), &r.EventEnvelope); err != nil {
-			return nil, err
+		if err := decodeEvent([]byte(payload), version, &r.EventEnvelope); err != nil {
+			return nil, fmt.Errorf("outbox event %d: %w", r.Cursor, err)
 		}
 		out = append(out, r)
 	}

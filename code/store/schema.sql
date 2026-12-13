@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS outbox (
   attempts        INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL DEFAULT 0,
   last_error      TEXT    NOT NULL DEFAULT '',
-  created_at      INTEGER NOT NULL
+  created_at      INTEGER NOT NULL,
+  format_version  INTEGER NOT NULL DEFAULT 1 -- of payload: store.WriteFormat or store.EventFormat
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (kind, status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS outbox_subject ON outbox (kind, subject_id, sequence);
@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS canonical_record (
   fields       TEXT    NOT NULL,
   extensions   TEXT    NOT NULL DEFAULT '{}',
   created_at   INTEGER NOT NULL DEFAULT 0,
-  updated_at   INTEGER NOT NULL
+  updated_at   INTEGER NOT NULL,
+  format_version INTEGER NOT NULL DEFAULT 1 -- of fields and extensions: store.RecordFormat
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
