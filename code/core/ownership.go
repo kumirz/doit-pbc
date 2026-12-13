@@ -124,6 +124,9 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 	}
 	cur := rec.Fields[f]
 	if cur == v {
+		if ruled && src == rule.Owner && fs.Source != "" && fs.Source != src {
+			return SkippedNoChange, r.confirmProvisional(id, f, v, fs)
+		}
 		return SkippedNoChange, r.audit(id, f, SkippedNoChange, "already "+quote(v), nil)
 	}
 	reason := "accepted from " + string(src)
@@ -183,6 +186,24 @@ func (r *run) orgField(id string, rec *store.Record, f canonical.Field, v string
 		}
 	}
 	return Applied, nil
+}
+
+// confirmProvisional records that the owner now stands behind a value a
+// non-owner set provisionally. Nothing changes in the record, but the field
+// is the owner's from here: its source becomes the owner, so the next owner
+// change is no longer treated as replacing a provisional value, and its
+// time moves forward to this change, so an older owner change that arrives
+// late is stale. The time never moves backwards, because the owner's first
+// change may predate the provisional one. The echo hashes are kept.
+func (r *run) confirmProvisional(id string, f canonical.Field, v string, fs store.FieldState) error {
+	at := fs.AppliedAt
+	if r.c.OccurredAt.After(at) {
+		at = r.c.OccurredAt
+	}
+	if err := r.tx.PutFieldState(id, f, store.FieldState{AppliedAt: at, Source: r.c.Source, WrittenHashes: fs.WrittenHashes}); err != nil {
+		return err
+	}
+	return r.audit(id, f, SkippedNoChange, fmt.Sprintf("already %s; now confirmed by owner %s (was provisional from %s)", quote(v), r.c.Source, fs.Source), nil)
 }
 
 // reject records a non-owner's change and, when the field is propagated to

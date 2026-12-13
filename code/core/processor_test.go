@@ -424,6 +424,63 @@ func TestOwnerReplacesProvisionalValueEvenIfOlder(t *testing.T) {
 	}
 }
 
+// When the owner's first change confirms a provisional value unchanged, the
+// field becomes the owner's from that moment: a later, out-of-order change
+// from the owner that predates the confirmation is stale, not applied.
+func TestOwnerConfirmingAProvisionalValueTakesItOver(t *testing.T) {
+	e := newEnv(t)
+	hsOut := e.handle(orgChange(hs, "hs-1", "H1", t0.Add(10*time.Minute), canonical.OrganizationPatch{Name: ptr("Globex"), PrimaryDomain: ptr("globex.com")}))
+	sfOut := e.handle(orgChange(sf, "sf-1", "A1", t0.Add(20*time.Minute), canonical.OrganizationPatch{Name: ptr("Globex Corporation"), PrimaryDomain: ptr("globex.com")}))
+	org := hsOut.CanonicalID
+	if sfOut.CanonicalID != org {
+		t.Fatal("sf account should link by domain")
+	}
+
+	var fs store.FieldState
+	if err := e.st.Tx(context.Background(), func(tx *store.Tx) error {
+		var err error
+		fs, _, err = tx.GetFieldState(org, canonical.FieldPrimaryDomain)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Source != sf || !fs.AppliedAt.Equal(t0.Add(20*time.Minute)) {
+		t.Fatalf("domain field state = %s at %s, want sf at the confirming change's time %s", fs.Source, fs.AppliedAt, t0.Add(20*time.Minute))
+	}
+
+	late := e.handle(orgChange(sf, "sf-late", "A1", t0.Add(15*time.Minute), canonical.OrganizationPatch{PrimaryDomain: ptr("globex.net")}))
+	if late.Status != core.SkippedStale {
+		t.Fatalf("an sf change older than sf's own confirmation = %s, want SKIPPED_STALE", late.Status)
+	}
+	if got := e.record(org).Fields[canonical.FieldPrimaryDomain]; got != "globex.com" {
+		t.Fatalf("domain = %q, want globex.com kept", got)
+	}
+}
+
+// The owner's confirmation may be older than the provisional value it
+// confirms. The field still becomes the owner's, but its time stays at the
+// newer provisional one: it never moves backwards.
+func TestOlderOwnerConfirmationKeepsTheNewerTime(t *testing.T) {
+	e := newEnv(t)
+	org := e.handle(orgChange(hs, "hs-1", "H1", t0.Add(10*time.Minute), canonical.OrganizationPatch{PrimaryDomain: ptr("globex.com")})).CanonicalID
+	e.handle(orgChange(sf, "sf-1", "A1", t0, canonical.OrganizationPatch{Name: ptr("Globex Corporation"), PrimaryDomain: ptr("globex.com")}))
+
+	var fs store.FieldState
+	if err := e.st.Tx(context.Background(), func(tx *store.Tx) error {
+		var err error
+		fs, _, err = tx.GetFieldState(org, canonical.FieldPrimaryDomain)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Source != sf || !fs.AppliedAt.Equal(t0.Add(10*time.Minute)) {
+		t.Fatalf("domain field state = %s at %s, want sf at the provisional value's newer time", fs.Source, fs.AppliedAt)
+	}
+	if h := e.history(org); !strings.Contains(h, "now confirmed by owner sf (was provisional from hs)") {
+		t.Fatalf("history should record the confirmation:\n%s", h)
+	}
+}
+
 // Changes the adapters cannot handle park with their reason, visible to
 // pbc parked and, for a known record, in its history.
 func TestUnhandledChangesParkWithReason(t *testing.T) {
