@@ -6,6 +6,7 @@ package hubspot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -36,6 +37,31 @@ type WebhookEvent struct {
 	PropertyValue    string `json:"propertyValue,omitempty"`
 	ChangeSource     string `json:"changeSource,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`
+	// Raw is the event exactly as HubSpot sent it, when it was decoded
+	// from JSON: properties this adapter does not read included.
+	Raw json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON decodes an event and keeps its bytes as received.
+func (e *WebhookEvent) UnmarshalJSON(b []byte) error {
+	type plain WebhookEvent // the same fields without this method
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*e = WebhookEvent(p)
+	e.Raw = append(json.RawMessage(nil), b...)
+	return nil
+}
+
+// Body is the event as HubSpot sent it, or, for an event built in code
+// (the fake API's echo webhooks), as it would have been sent.
+func (e WebhookEvent) Body() json.RawMessage {
+	if len(e.Raw) > 0 {
+		return e.Raw
+	}
+	b, _ := json.Marshal(e) // a struct of strings and numbers always encodes
+	return b
 }
 
 // WebhookSource replays received webhook events through the translator.
@@ -54,6 +80,7 @@ func (s WebhookSource) Run(ctx context.Context, emit func(canonical.SourceChange
 				Kind: canonical.KindUntranslatable, Subject: canonical.ExternalRef{System: System, ObjectType: "company", ExternalID: strconv.FormatInt(ev.ObjectID, 10)},
 				OccurredAt: time.UnixMilli(ev.OccurredAt).UTC(), Origin: canonical.OriginOther, Note: err.Error()}
 		}
+		c.Raw = ev.Body()
 		if err := emit(c); err != nil {
 			return err
 		}

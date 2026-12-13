@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS inbox (
   reason          TEXT    NOT NULL DEFAULT '',
   payload         TEXT    NOT NULL,
   received_at     INTEGER NOT NULL,
+  raw             TEXT    NOT NULL DEFAULT '', -- the vendor's event as received; payload is its translation
   UNIQUE (source, source_event_id)
 );
 
@@ -26,7 +27,8 @@ CREATE TABLE IF NOT EXISTS outbox (
   next_attempt_at INTEGER NOT NULL DEFAULT 0,
   last_error      TEXT    NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL,
-  format_version  INTEGER NOT NULL DEFAULT 1 -- of payload: store.WriteFormat or store.EventFormat
+  format_version  INTEGER NOT NULL DEFAULT 1, -- of payload: store.WriteFormat or store.EventFormat
+  raw             TEXT    NOT NULL DEFAULT ''  -- a write's last request to the vendor; empty for events
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (kind, status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS outbox_subject ON outbox (kind, subject_id, sequence);

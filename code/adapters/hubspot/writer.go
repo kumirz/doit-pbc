@@ -69,17 +69,18 @@ func (w Writer) Apply(ctx context.Context, ow canonical.OutboundWrite) (canonica
 		return canonical.WriteResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	sent := &canonical.VendorRequest{Method: http.MethodPost, Path: path, Body: body}
 	hc := w.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Second}
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return canonical.WriteResult{}, classifyTransport(err)
+		return canonical.WriteResult{Request: sent}, classifyTransport(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return canonical.WriteResult{}, classifyStatus(resp)
+		return canonical.WriteResult{Request: sent}, classifyStatus(resp)
 	}
 	var out struct {
 		Results []struct {
@@ -88,9 +89,9 @@ func (w Writer) Apply(ctx context.Context, ow canonical.OutboundWrite) (canonica
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || len(out.Results) != 1 {
-		return canonical.WriteResult{}, &canonical.VendorError{Kind: canonical.ErrRetryable, Status: resp.StatusCode, Message: "hubspot: unreadable upsert response"}
+		return canonical.WriteResult{Request: sent}, &canonical.VendorError{Kind: canonical.ErrRetryable, Status: resp.StatusCode, Message: "hubspot: unreadable upsert response"}
 	}
-	return canonical.WriteResult{ExternalID: out.Results[0].ID, ObjectType: "company", Created: out.Results[0].New}, nil
+	return canonical.WriteResult{ExternalID: out.Results[0].ID, ObjectType: "company", Created: out.Results[0].New, Request: sent}, nil
 }
 
 // classifyTransport turns a network failure into a canonical error. A

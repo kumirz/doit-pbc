@@ -2,6 +2,7 @@ package salesforce
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"doit-pbc/canonical"
@@ -35,18 +36,28 @@ func (w Writer) Apply(_ context.Context, ow canonical.OutboundWrite) (canonical.
 	}
 	// A known Account is updated by Id, stamping Canonical_Id__c (one the PBC
 	// linked has never carried it); an unknown one is upserted on it.
+	// The request kept for the outbox is the REST call each FakeOrg method
+	// stands in for.
 	if ow.ExternalID != "" {
 		fields["Canonical_Id__c"] = ow.CanonicalID
+		sent := patch("/sobjects/Account/"+ow.ExternalID, fields)
 		if err := w.Org.UpdateByID("Account", ow.ExternalID, fields); err != nil {
-			return canonical.WriteResult{}, toVendorError(err)
+			return canonical.WriteResult{Request: sent}, toVendorError(err)
 		}
-		return canonical.WriteResult{ExternalID: ow.ExternalID, ObjectType: "Account"}, nil
+		return canonical.WriteResult{ExternalID: ow.ExternalID, ObjectType: "Account", Request: sent}, nil
 	}
+	sent := patch("/sobjects/Account/Canonical_Id__c/"+ow.CanonicalID, fields)
 	id, created, err := w.Org.UpsertByExternalID("Account", "Canonical_Id__c", ow.CanonicalID, fields)
 	if err != nil {
-		return canonical.WriteResult{}, toVendorError(err)
+		return canonical.WriteResult{Request: sent}, toVendorError(err)
 	}
-	return canonical.WriteResult{ExternalID: id, ObjectType: "Account", Created: created}, nil
+	return canonical.WriteResult{ExternalID: id, ObjectType: "Account", Created: created, Request: sent}, nil
+}
+
+// patch is a PATCH of these fields to a REST path.
+func patch(path string, fields map[string]any) *canonical.VendorRequest {
+	body, _ := json.Marshal(fields) // strings and integers always encode
+	return &canonical.VendorRequest{Method: "PATCH", Path: path, Body: body}
 }
 
 func toVendorError(err error) error {

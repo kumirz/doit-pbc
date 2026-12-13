@@ -151,7 +151,7 @@ sequenceDiagram
 | **Ownership** | Name `Acme` is `REJECTED_NOT_OWNER`: Salesforce owns it and has a record, so `Acme Inc` is queued back. Domain is unchanged. The marketing stage is `APPLIED`, as it is within the `SALES_QUALIFIED` cap. | [`core/ownership.go:133-141`](../code/core/ownership.go#L133-L141), [`core/ownership.go:211-221`](../code/core/ownership.go#L211-L221), [`core/lifecycle.go:29-38`](../code/core/lifecycle.go#L29-L38) |
 | Lifecycle | (none) → `SALES_QUALIFIED` from the marketing signal, published as `pbc.CustomerLifecycleChanged` under the same `trace_id` as the identify event. | [`core/lifecycle.go:58-83`](../code/core/lifecycle.go#L58-L83) |
 | Commit | One write per target: HubSpot gets `lifecycleStage=SALES_QUALIFIED, name=Acme Inc` in a single outbox row. | [`core/processor.go:181-200`](../code/core/processor.go#L181-L200) |
-| Dispatcher | `POST …/companies/batch/update` for id 9001, stamping `canonical_id`. On 200 it stores a hash of each value written, for echo detection. | [`adapters/hubspot/writer.go:57-65`](../code/adapters/hubspot/writer.go#L57-L65), [`core/dispatcher.go:99-126`](../code/core/dispatcher.go#L99-L126) |
+| Dispatcher | `POST …/companies/batch/update` for id 9001, stamping `canonical_id`. On 200 it stores a hash of each value written, for echo detection. | [`adapters/hubspot/writer.go:57-65`](../code/adapters/hubspot/writer.go#L57-L65), [`core/dispatcher.go:104-131`](../code/core/dispatcher.go#L104-L131) |
 | HubSpot | Name back to Acme Inc. The stage was already salesqualifiedlead, so only name and canonical_id change, and only those queue webhooks. | [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
 
 
@@ -193,7 +193,7 @@ sequenceDiagram
 | Ownership | Five deal fields `APPLIED`: name, amount, expected close, stage and outcome `OPEN`. Deals have one source here, so only staleness and no-change apply. | [`core/deal.go:104-120`](../code/core/deal.go#L104-L120) |
 | Lifecycle | An open deal justifies `ACTIVE_DEAL`. The stage is the highest of previous, marketing and deals: `ACTIVE_DEAL`, reason `DEAL_OPENED`. | [`core/lifecycle.go:42-60`](../code/core/lifecycle.go#L42-L60), [`core/deal.go:87-92`](../code/core/deal.go#L87-L92) |
 | Commit | One write, `lifecycleStage=ACTIVE_DEAL`, and one event. | [`core/lifecycle.go:89-104`](../code/core/lifecycle.go#L89-L104) |
-| Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
+| Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-81`](../code/core/dispatcher.go#L68-L81) |
 | HubSpot | lifecyclestage becomes `opportunity`. | [`adapters/hubspot/translate.go:23-24`](../code/adapters/hubspot/translate.go#L23-L24) |
 
 
@@ -242,7 +242,7 @@ sequenceDiagram
 | Ownership | Three fields `APPLIED`: stage `CLOSED`, outcome `WON`, closedOn 2026-12-09. The outcome moved from `OPEN` to `WON`, so `pbc.DealWon` is published with amount GBP 48,000.00. | [`core/deal.go:125-148`](../code/core/deal.go#L125-L148) |
 | Lifecycle | A won deal justifies `CUSTOMER`: `ACTIVE_DEAL` → `CUSTOMER`, reason `DEAL_WON`. Its event shares the DealWon `trace_id`. | [`core/deal.go:77-97`](../code/core/deal.go#L77-L97), [`core/processor.go:48`](../code/core/processor.go#L48) |
 | Commit | `lifecycleStage=CUSTOMER` queued; both events committed before any HubSpot call. | [`core/processor.go:41-53`](../code/core/processor.go#L41-L53) |
-| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:114-115`](../code/adapters/hubspot/writer.go#L114-L115), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:85-92`](../code/core/dispatcher.go#L85-L92), [`cmd/pbc/main.go:699-703`](../code/cmd/pbc/main.go#L699-L703) |
+| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:115-116`](../code/adapters/hubspot/writer.go#L115-L116), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:90-97`](../code/core/dispatcher.go#L90-L97), [`cmd/pbc/main.go:699-703`](../code/cmd/pbc/main.go#L699-L703) |
 | HubSpot | lifecyclestage becomes `customer`. | |
 
 
@@ -320,7 +320,7 @@ sequenceDiagram
 | **Ownership** | Salesforce owns name and has a record, so `REJECTED_NOT_OWNER`. HubSpot receives name, so the owner's `Acme Inc` is queued back. | [`core/ownership.go:133-141`](../code/core/ownership.go#L133-L141), [`core/ownership.go:211-221`](../code/core/ownership.go#L211-L221) |
 | Lifecycle | No stage in this change: the stage stays `CUSTOMER` and no event is published. | [`core/lifecycle.go:62-64`](../code/core/lifecycle.go#L62-L64) |
 | Commit | One write, `name=Acme Inc`. No event, since nothing canonical changed. | [`core/processor.go:181-200`](../code/core/processor.go#L181-L200) |
-| Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-76`](../code/core/dispatcher.go#L68-L76) |
+| Dispatcher | Delivered on the first attempt. | [`core/dispatcher.go:68-81`](../code/core/dispatcher.go#L68-L81) |
 | HubSpot | Name back to Acme Inc. That change queues a webhook too. | [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
 
 

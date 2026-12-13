@@ -22,7 +22,9 @@ func (s Source) Run(ctx context.Context, emit func(canonical.SourceChange) error
 			// the rest of the stream or disappear without a trace.
 			changes = Unhandled(ev, canonical.KindUntranslatable, err.Error())
 		}
+		raw := ev.Body() // one event can name several records: each change keeps all of it
 		for _, c := range changes {
+			c.Raw = raw
 			if err := emit(c); err != nil {
 				return err
 			}

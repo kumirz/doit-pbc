@@ -71,6 +71,11 @@ func (d *Dispatcher) attempt(ctx context.Context, w store.OutboxWrite) (bool, er
 		return false, d.finish(ctx, w, w.Attempts, "PARKED_NO_WRITER", "no writer for "+string(w.Target))
 	}
 	res, err := writer.Apply(ctx, w.OutboundWrite)
+	if res.Request != nil {
+		if rerr := d.st.RecordRequest(ctx, w.OutboxID, *res.Request); rerr != nil {
+			return false, rerr
+		}
+	}
 	if err == nil {
 		return true, d.delivered(ctx, w, res)
 	}

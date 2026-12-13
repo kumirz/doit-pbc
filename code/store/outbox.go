@@ -100,6 +100,9 @@ type OutboxWrite struct {
 	NextAttemptAt time.Time
 	Status        string
 	LastError     string
+	// Raw is the request the last attempt sent to the vendor, as JSON
+	// (a canonical.VendorRequest); empty until the first attempt.
+	Raw string
 }
 
 func scanWrites(rows interface {
@@ -113,7 +116,7 @@ func scanWrites(rows interface {
 		var id, next int64
 		var payload string
 		var version int
-		if err := rows.Scan(&id, &payload, &w.Attempts, &next, &w.Status, &w.LastError, &version); err != nil {
+		if err := rows.Scan(&id, &payload, &w.Attempts, &next, &w.Status, &w.LastError, &version, &w.Raw); err != nil {
 			return nil, err
 		}
 		if err := decodeWrite([]byte(payload), version, &w.OutboundWrite); err != nil {
@@ -130,7 +133,7 @@ func scanWrites(rows interface {
 // deliver: during a rolling deploy an old dispatcher skips it instead of
 // stopping every delivery on it.
 func (s *Store) DueWrites(ctx context.Context, now time.Time, limit int) ([]OutboxWrite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version FROM outbox
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version, raw FROM outbox
 		WHERE kind = 'VENDOR_WRITE' AND status = ? AND next_attempt_at <= ? AND format_version <= ? ORDER BY id LIMIT ?`,
 		WritePending, ms(now), writeFormat.current, limit)
 	if err != nil {
@@ -142,13 +145,26 @@ func (s *Store) DueWrites(ctx context.Context, now time.Time, limit int) ([]Outb
 
 // Writes returns every vendor write, oldest first (for tests and operators).
 func (s *Store) Writes(ctx context.Context) ([]OutboxWrite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version FROM outbox
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, attempts, next_attempt_at, status, last_error, format_version, raw FROM outbox
 		WHERE kind = 'VENDOR_WRITE' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanWrites(rows)
+}
+
+// RecordRequest keeps the request an attempt sent to the vendor, replacing
+// the previous attempt's. It is recorded as soon as the writer returns, so
+// it is there whatever happens to the attempt. An event's payload is
+// already what was published, so an event row is left alone.
+func (s *Store) RecordRequest(ctx context.Context, id int64, r canonical.VendorRequest) error {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE outbox SET raw = ? WHERE id = ? AND kind = 'VENDOR_WRITE'`, string(raw), id)
+	return err
 }
 
 // MarkDelivered marks a vendor write as delivered.

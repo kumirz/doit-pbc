@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"strings"
@@ -190,6 +191,37 @@ func TestDeliveryRecordsXrefAndWrittenHash(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Each attempt's request lands in outbox.raw as soon as it is made, so a
+// write that is failing shows exactly what was last sent.
+func TestEachAttemptRecordsTheRequestItSent(t *testing.T) {
+	first := &canonical.VendorRequest{Method: "POST", Path: "/batch/upsert", Body: json.RawMessage(`{"attempt":1}`)}
+	second := &canonical.VendorRequest{Method: "POST", Path: "/batch/upsert", Body: json.RawMessage(`{"attempt":2}`)}
+	e, d, _, _ := dispatchEnv(t,
+		stubStep{res: canonical.WriteResult{Request: first}, err: retryable(0)},
+		stubStep{res: canonical.WriteResult{ExternalID: "9001", ObjectType: "company", Request: second}})
+	lastSent := func() string {
+		t.Helper()
+		ws, err := e.st.Writes(context.Background())
+		if err != nil || len(ws) != 1 {
+			t.Fatalf("writes = %+v, %v", ws, err)
+		}
+		var r canonical.VendorRequest
+		if err := json.Unmarshal([]byte(ws[0].Raw), &r); err != nil {
+			t.Fatalf("raw %q: %v", ws[0].Raw, err)
+		}
+		return ws[0].Status + " " + string(r.Body)
+	}
+	e.runOnce(d)
+	if got := lastSent(); got != store.WritePending+` {"attempt":1}` {
+		t.Fatalf("after the failed attempt: %s", got)
+	}
+	e.clk.Advance(time.Hour)
+	e.runOnce(d)
+	if got := lastSent(); got != core.Delivered+` {"attempt":2}` {
+		t.Fatalf("after delivery: %s", got)
+	}
 }
 
 func TestMissingWriterIsParked(t *testing.T) {

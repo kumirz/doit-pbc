@@ -27,9 +27,9 @@ func (t *Tx) InsertInbox(c canonical.SourceChange, now time.Time) (id int64, dup
 	if err != nil {
 		return 0, false, err
 	}
-	res, err := t.tx.Exec(`INSERT INTO inbox (source, source_event_id, subject_key, status, payload, received_at)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (source, source_event_id) DO NOTHING`,
-		string(c.Source), c.SourceEventID, SubjectKey(c.Subject), InboxReceived, string(payload), ms(now))
+	res, err := t.tx.Exec(`INSERT INTO inbox (source, source_event_id, subject_key, status, payload, received_at, raw)
+		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source, source_event_id) DO NOTHING`,
+		string(c.Source), c.SourceEventID, SubjectKey(c.Subject), InboxReceived, string(payload), ms(now), string(c.Raw))
 	if err != nil {
 		return 0, false, err
 	}
@@ -59,4 +59,13 @@ func (s *Store) InboxStatus(ctx context.Context, source canonical.SystemID, sour
 	err := s.db.QueryRowContext(ctx, `SELECT status FROM inbox WHERE source = ? AND source_event_id = ?`,
 		string(source), sourceEventID).Scan(&st)
 	return st, err
+}
+
+// InboxRaw returns the vendor's event, as received, for one source event:
+// empty when the adapter kept none or the row predates the column.
+func (s *Store) InboxRaw(ctx context.Context, source canonical.SystemID, sourceEventID string) (string, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT raw FROM inbox WHERE source = ? AND source_event_id = ?`,
+		string(source), sourceEventID).Scan(&raw)
+	return raw, err
 }

@@ -1,6 +1,7 @@
 package canonical
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -163,6 +164,11 @@ type SourceChange struct {
 	Deal          *DealPatch         `json:"deal,omitempty"`
 	Unmapped      []UnmappedValue    `json:"unmapped,omitempty"`
 	Extensions    Extensions         `json:"extensions,omitempty"`
+	// Raw is the vendor's event exactly as the adapter received it. The
+	// inbox keeps it beside the translation, so the original can be read,
+	// or translated again under a corrected mapping. It is not part of the
+	// canonical form, so the payload never carries it.
+	Raw json.RawMessage `json:"-"`
 }
 
 // Validate checks the change is complete enough to process.
@@ -213,4 +219,16 @@ type WriteResult struct {
 	ExternalID string
 	ObjectType string
 	Created    bool
+	// Request is what the writer sent to the vendor, kept in outbox.raw.
+	// A writer returns it with an error too, once it has made the request:
+	// a failing write is when it is most needed. Nil when nothing was sent.
+	Request *VendorRequest
+}
+
+// VendorRequest is one request a writer made to a vendor: its method, its
+// path (without the host) and its body exactly as sent.
+type VendorRequest struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Body   json.RawMessage `json:"body"`
 }
