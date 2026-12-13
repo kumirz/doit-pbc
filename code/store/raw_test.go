@@ -117,7 +117,8 @@ func TestInboxKeepsTheReadsTheTranslationUsed(t *testing.T) {
 }
 
 // Each attempt replaces the request: the row shows what was last sent.
-// Events have no request, and recording one against an event does nothing.
+// Recording a request against an event does nothing: its raw is the
+// envelope as published (see TestEventRawIsTheEnvelopeAsPublished).
 func TestRecordRequestKeepsTheLastRequestSent(t *testing.T) {
 	s := openStore(t)
 	ctx := context.Background()
@@ -161,12 +162,40 @@ func TestRecordRequestKeepsTheLastRequestSent(t *testing.T) {
 	if got.Method != "POST" || got.Path != "/second" || string(got.Body) != `{"n":2}` {
 		t.Fatalf("raw = %s, want the second request", ws[0].Raw)
 	}
-	var eventRaw string
-	if err := s.db.QueryRow(`SELECT raw FROM outbox WHERE id = ?`, eventID).Scan(&eventRaw); err != nil {
+	var eventRaw, eventPayload string
+	if err := s.db.QueryRow(`SELECT raw, payload FROM outbox WHERE id = ?`, eventID).Scan(&eventRaw, &eventPayload); err != nil {
 		t.Fatal(err)
 	}
-	if eventRaw != "" {
-		t.Fatalf("event raw = %q, want empty: an event's payload is already what was published", eventRaw)
+	if eventRaw != eventPayload {
+		t.Fatalf("event raw = %q after RecordRequest, want it left as the envelope %q", eventRaw, eventPayload)
+	}
+}
+
+// An event is published as stored: nothing translates it on the way out,
+// so its raw is the envelope, the same bytes as its payload, and the
+// bytes the feed serves.
+func TestEventRawIsTheEnvelopeAsPublished(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	var env canonical.EventEnvelope
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		env, err = tx.EnqueueEvent("pbc.OrganizationIdentified", "tr", canonical.Subject{Type: canonical.EntityOrganization, ID: "org_A"},
+			canonical.OrganizationIdentifiedData{How: "CREATED"}, ft0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var raw, payload string
+	if err := s.db.QueryRow(`SELECT raw, payload FROM outbox WHERE kind = 'EVENT'`).Scan(&raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if raw == "" || raw != payload {
+		t.Fatalf("raw = %q, want the envelope as published: %q", raw, payload)
+	}
+	var published canonical.EventEnvelope
+	if err := json.Unmarshal([]byte(raw), &published); err != nil || published.EventID != env.EventID || published.EventType != "pbc.OrganizationIdentified" {
+		t.Fatalf("raw %s does not decode to the published envelope (%v)", raw, err)
 	}
 }
 

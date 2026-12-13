@@ -88,8 +88,11 @@ func (t *Tx) EnqueueEvent(eventType, traceID string, subject canonical.Subject, 
 	if err != nil {
 		return env, err
 	}
-	_, err = t.tx.Exec(`INSERT INTO outbox (kind, subject_id, sequence, payload, status, created_at, format_version) VALUES ('EVENT', ?, ?, ?, ?, ?, ?)`,
-		subject.ID, seq, string(payload), eventPublished, ms(now), eventFormat.current)
+	// raw is what was sent, as for a write. Nothing translates an event on
+	// the way out, so that is the envelope itself: the same bytes as
+	// payload until events get a transport of their own.
+	_, err = t.tx.Exec(`INSERT INTO outbox (kind, subject_id, sequence, payload, status, created_at, format_version, raw) VALUES ('EVENT', ?, ?, ?, ?, ?, ?, ?)`,
+		subject.ID, seq, string(payload), eventPublished, ms(now), eventFormat.current, string(payload))
 	return env, err
 }
 
@@ -156,8 +159,8 @@ func (s *Store) Writes(ctx context.Context) ([]OutboxWrite, error) {
 
 // RecordRequest keeps the request an attempt sent to the vendor, replacing
 // the previous attempt's. It is recorded as soon as the writer returns, so
-// it is there whatever happens to the attempt. An event's payload is
-// already what was published, so an event row is left alone.
+// it is there whatever happens to the attempt. An event row is left alone:
+// its raw is the envelope it was published as.
 func (s *Store) RecordRequest(ctx context.Context, id int64, r canonical.VendorRequest) error {
 	raw, err := json.Marshal(r)
 	if err != nil {

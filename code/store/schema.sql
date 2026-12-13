@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   last_error      TEXT    NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL,
   format_version  INTEGER NOT NULL DEFAULT 1, -- of payload: store.WriteFormat or store.EventFormat
-  raw             TEXT    NOT NULL DEFAULT ''  -- a write's last request to the vendor; empty for events
+  raw             TEXT    NOT NULL DEFAULT ''  -- what was sent: a write's last request, an event's envelope as published
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (kind, status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS outbox_subject ON outbox (kind, subject_id, sequence);

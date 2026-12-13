@@ -207,7 +207,7 @@ The PBC maintains its own persistence layer. Storage architecture: relational DB
 | Table | Responsibility |
 | --- | --- |
 | `inbox` | Incoming vendor events: each one as received, any fetches its translation made, and as translated, with its processing status and reasons. |
-| `outbox` | Pending vendor writes, with the last request sent for each, and published events. |
+| `outbox` | Pending vendor writes, with the last request sent for each, and published events, with the envelope as published. |
 | `identity_xref` | Canonical ID to vendor record mappings. |
 | `identity_keys` | Normalized email and domain identity keys. |
 | `field_state` | Per-field timestamps and written-value hashes. |
@@ -295,7 +295,7 @@ erDiagram
         VARCHAR last_error
         TIMESTAMP created_at
         INTEGER format_version "storage format of payload"
-        VARCHAR raw "a write's last request to the vendor"
+        VARCHAR raw "what was sent: last request, or event envelope"
     }
     audit_log {
         BIGINT id PK
