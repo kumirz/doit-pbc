@@ -63,6 +63,13 @@ func (t Translator) step(from, to, why string) {
 
 // Translate maps one CDC event to one canonical change per record id.
 func (t Translator) Translate(ctx context.Context, ev ChangeEvent) ([]canonical.SourceChange, error) {
+	out, _, err := t.translate(ctx, ev)
+	return out, err
+}
+
+// translate is Translate that, when it fails, also returns the fetches it
+// made by record id, so the changes parked in its place can keep them.
+func (t Translator) translate(ctx context.Context, ev ChangeEvent) ([]canonical.SourceChange, map[string][]canonical.VendorRead, error) {
 	h := ev.Header
 	switch h.ChangeType {
 	case "DELETE", "UNDELETE", "GAP_DELETE", "GAP_UNDELETE":
@@ -70,19 +77,23 @@ func (t Translator) Translate(ctx context.Context, ev ChangeEvent) ([]canonical.
 		// IdentityRetired) but not in this slice.
 		// Report them so the core parks them visibly instead of losing them.
 		return Unhandled(ev, canonical.KindUnsupported,
-			fmt.Sprintf("Salesforce %s of %s is not handled in this slice; resolve it by hand", h.ChangeType, h.EntityName)), nil
+			fmt.Sprintf("Salesforce %s of %s is not handled in this slice; resolve it by hand", h.ChangeType, h.EntityName)), nil, nil
 	case "GAP_OVERFLOW":
-		return nil, fmt.Errorf("salesforce: GAP_OVERFLOW on %s needs a targeted reconciliation (not in this slice)", h.EntityName)
+		return nil, nil, fmt.Errorf("salesforce: GAP_OVERFLOW on %s needs a targeted reconciliation (not in this slice)", h.EntityName)
 	}
 	var out []canonical.SourceChange
+	reads := map[string][]canonical.VendorRead{}
 	for _, id := range h.RecordIDs {
 		c, err := t.translateRecord(ctx, ev, id)
+		if len(c.Reads) > 0 {
+			reads[id] = c.Reads
+		}
 		if err != nil {
-			return nil, err
+			return nil, reads, err
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // Unhandled turns an event into one change per record that the core will
@@ -130,7 +141,8 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 	if ev.isGap() {
 		// A GAP event says "this record changed, go look": it carries no
 		// values. Never translate its (absent) fields; re-read instead.
-		rec, err := t.Reader.Get(ctx, h.EntityName, id)
+		rec, read, err := t.Reader.Read(ctx, h.EntityName, id)
+		c.Reads = append(c.Reads, read)
 		if err != nil {
 			return c, fmt.Errorf("salesforce: re-read %s %s after %s: %w", h.EntityName, id, h.ChangeType, err)
 		}
@@ -150,7 +162,7 @@ func (t Translator) translateRecord(ctx context.Context, ev ChangeEvent, id stri
 	case "Opportunity":
 		c.Kind = canonical.KindDealObserved
 		t.step("changeType "+h.ChangeType+" on Opportunity", "kind "+string(c.Kind), "an Opportunity is a Deal")
-		d, err := t.mapOpportunity(ctx, id, fields, present, c.Extensions)
+		d, err := t.mapOpportunity(ctx, id, fields, present, c.Extensions, &c.Reads)
 		if err != nil {
 			return c, err
 		}
@@ -253,14 +265,15 @@ func (t Translator) mapAccount(f map[string]any, sent map[string]bool, ext canon
 	return p
 }
 
-func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]any, sent map[string]bool, ext canonical.Extensions) (*canonical.DealPatch, error) {
+func (t Translator) mapOpportunity(ctx context.Context, id string, f map[string]any, sent map[string]bool, ext canonical.Extensions, reads *[]canonical.VendorRead) (*canonical.DealPatch, error) {
 	d := &canonical.DealPatch{}
 	// An UPDATE carries only changed fields, so AccountId (and the flags that
 	// say how to read CloseDate) are usually absent. Re-read for context.
 	ctxFields := f
 	if _, ok := str(f["AccountId"]); !ok {
 		t.step("event has no AccountId", "re-read Opportunity "+id, "an UPDATE carries only the changed fields")
-		rec, err := t.Reader.Get(ctx, "Opportunity", id)
+		rec, read, err := t.Reader.Read(ctx, "Opportunity", id)
+		*reads = append(*reads, read)
 		if err != nil {
 			return nil, fmt.Errorf("salesforce: re-read Opportunity %s for AccountId: %w", id, err)
 		}

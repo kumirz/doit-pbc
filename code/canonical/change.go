@@ -169,6 +169,35 @@ type SourceChange struct {
 	// or translated again under a corrected mapping. It is not part of the
 	// canonical form, so the payload never carries it.
 	Raw json.RawMessage `json:"-"`
+	// Reads are the fetches the adapter made while translating Raw: the
+	// event did not carry everything, so it asked the vendor. The inbox
+	// keeps them beside Raw, so the vendor data behind every translated
+	// value is on record, a failed fetch included.
+	Reads []VendorRead `json:"-"`
+}
+
+// VendorRead is one fetch an adapter made: its request, and the vendor's
+// answer. A fetch that got no answer has only Error. Body is the response
+// as JSON: stored, it loses only insignificant whitespace.
+type VendorRead struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Status int             `json:"status,omitempty"`
+	Body   json.RawMessage `json:"body,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
+// ResponseBody makes a vendor's response body safe to keep in a
+// VendorRead: JSON as is, anything else (an HTML error page) as a string.
+func ResponseBody(b []byte) json.RawMessage {
+	if len(b) == 0 {
+		return nil
+	}
+	if json.Valid(b) {
+		return append(json.RawMessage(nil), b...)
+	}
+	s, _ := json.Marshal(string(b))
+	return s
 }
 
 // Validate checks the change is complete enough to process.

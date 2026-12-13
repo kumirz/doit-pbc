@@ -27,9 +27,15 @@ func (t *Tx) InsertInbox(c canonical.SourceChange, now time.Time) (id int64, dup
 	if err != nil {
 		return 0, false, err
 	}
-	res, err := t.tx.Exec(`INSERT INTO inbox (source, source_event_id, subject_key, status, payload, received_at, raw)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source, source_event_id) DO NOTHING`,
-		string(c.Source), c.SourceEventID, SubjectKey(c.Subject), InboxReceived, string(payload), ms(now), string(c.Raw))
+	var reads []byte
+	if len(c.Reads) > 0 {
+		if reads, err = json.Marshal(c.Reads); err != nil {
+			return 0, false, err
+		}
+	}
+	res, err := t.tx.Exec(`INSERT INTO inbox (source, source_event_id, subject_key, status, payload, received_at, raw, reads)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source, source_event_id) DO NOTHING`,
+		string(c.Source), c.SourceEventID, SubjectKey(c.Subject), InboxReceived, string(payload), ms(now), string(c.Raw), string(reads))
 	if err != nil {
 		return 0, false, err
 	}
@@ -68,4 +74,13 @@ func (s *Store) InboxRaw(ctx context.Context, source canonical.SystemID, sourceE
 	err := s.db.QueryRowContext(ctx, `SELECT raw FROM inbox WHERE source = ? AND source_event_id = ?`,
 		string(source), sourceEventID).Scan(&raw)
 	return raw, err
+}
+
+// InboxReads returns the fetches the translation of one source event made,
+// as a JSON list of canonical.VendorRead: empty when it made none.
+func (s *Store) InboxReads(ctx context.Context, source canonical.SystemID, sourceEventID string) (string, error) {
+	var reads string
+	err := s.db.QueryRowContext(ctx, `SELECT reads FROM inbox WHERE source = ? AND source_event_id = ?`,
+		string(source), sourceEventID).Scan(&reads)
+	return reads, err
 }

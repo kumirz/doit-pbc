@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS inbox (
   payload         TEXT    NOT NULL,
   received_at     INTEGER NOT NULL,
   raw             TEXT    NOT NULL DEFAULT '', -- the vendor's event as received; payload is its translation
+  reads           TEXT    NOT NULL DEFAULT '', -- JSON list of fetches the translation made; empty when none
   UNIQUE (source, source_event_id)
 );
 

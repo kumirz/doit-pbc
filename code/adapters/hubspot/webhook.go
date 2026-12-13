@@ -75,10 +75,12 @@ func (s WebhookSource) Run(ctx context.Context, emit func(canonical.SourceChange
 	for _, ev := range s.Events {
 		c, err := s.Translator.Translate(ctx, ev)
 		if err != nil {
-			// Park this event and carry on, keeping the adapter's reason.
+			// Park this event and carry on, keeping the adapter's reason
+			// and the fetch that failed, if one did.
+			reads := c.Reads
 			c = canonical.SourceChange{Source: System, SourceEventID: strconv.FormatInt(ev.EventID, 10),
 				Kind: canonical.KindUntranslatable, Subject: canonical.ExternalRef{System: System, ObjectType: "company", ExternalID: strconv.FormatInt(ev.ObjectID, 10)},
-				OccurredAt: time.UnixMilli(ev.OccurredAt).UTC(), Origin: canonical.OriginOther, Note: err.Error()}
+				OccurredAt: time.UnixMilli(ev.OccurredAt).UTC(), Origin: canonical.OriginOther, Note: err.Error(), Reads: reads}
 		}
 		c.Raw = ev.Body()
 		if err := emit(c); err != nil {

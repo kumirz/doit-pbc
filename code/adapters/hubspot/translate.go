@@ -1,9 +1,11 @@
 package hubspot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -38,10 +40,14 @@ var industryIn = map[string]canonical.IndustrySector{
 	"CONSTRUCTION": canonical.SectorConstruction, "GOVERNMENT_ADMINISTRATION": canonical.SectorPublicSector,
 }
 
-// CompanyReader reads a company's properties by record id.
+// CompanyReader reads a company's properties by record id. It returns
+// the fetch it made whatever happens, so a failed one is on record too.
 type CompanyReader interface {
-	GetCompany(ctx context.Context, id string) (map[string]string, error)
+	GetCompany(ctx context.Context, id string) (map[string]string, canonical.VendorRead, error)
 }
+
+// maxReadBody bounds how much of a response a fetch reads and keeps.
+const maxReadBody = 1 << 20
 
 // Client reads companies from the CRM v3 API.
 type Client struct {
@@ -50,31 +56,44 @@ type Client struct {
 }
 
 // GetCompany calls GET /crm/v3/objects/companies/{id}.
-func (c Client) GetCompany(ctx context.Context, id string) (map[string]string, error) {
+func (c Client) GetCompany(ctx context.Context, id string) (map[string]string, canonical.VendorRead, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/crm/v3/objects/companies/"+id+
-		"?properties=name,domain,industry,numberofemployees,lifecyclestage", nil)
+	path := "/crm/v3/objects/companies/" + id + "?properties=name,domain,industry,numberofemployees,lifecyclestage"
+	read := canonical.VendorRead{Method: http.MethodGet, Path: path}
+	failed := func(err error) (map[string]string, canonical.VendorRead, error) {
+		if read.Status == 0 {
+			read.Error = err.Error()
+		}
+		return nil, read, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
-		return nil, err
+		return failed(err)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, classifyTransport(err)
+		return failed(classifyTransport(err))
 	}
 	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxReadBody))
+	if err != nil {
+		return failed(classifyTransport(err))
+	}
+	read.Status, read.Body = resp.StatusCode, canonical.ResponseBody(b)
 	if resp.StatusCode != http.StatusOK {
-		return nil, classifyStatus(resp)
+		resp.Body = io.NopCloser(bytes.NewReader(b)) // classifyStatus reads the body again
+		return failed(classifyStatus(resp))
 	}
 	var body struct {
 		Properties map[string]string `json:"properties"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, err
+	if err := json.Unmarshal(b, &body); err != nil {
+		return failed(err)
 	}
-	return body.Properties, nil
+	return body.Properties, read, nil
 }
 
 // Translator maps webhook events to canonical changes.
@@ -116,7 +135,8 @@ func (t Translator) Translate(ctx context.Context, ev WebhookEvent) (canonical.S
 	switch ev.SubscriptionType {
 	case "company.creation":
 		t.step("subscriptionType company.creation", "re-read company "+id, "the event carries only ids, no properties")
-		p, err := t.API.GetCompany(ctx, id)
+		p, read, err := t.API.GetCompany(ctx, id)
+		c.Reads = append(c.Reads, read)
 		if err != nil {
 			return c, fmt.Errorf("hubspot: re-read company %s: %w", id, err)
 		}

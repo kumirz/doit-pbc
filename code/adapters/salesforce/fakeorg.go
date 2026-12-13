@@ -2,8 +2,12 @@ package salesforce
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
+
+	"doit-pbc/canonical"
 )
 
 // APIError is a Salesforce REST error ([{"errorCode": ..., "message": ...}]).
@@ -16,8 +20,10 @@ type APIError struct {
 func (e *APIError) Error() string { return fmt.Sprintf("%d %s: %s", e.Status, e.ErrorCode, e.Message) }
 
 // RecordReader reads one record by id (REST GET /sobjects/{object}/{id}).
+// It returns the fetch it made whatever happens, so a failed one is on
+// record too.
 type RecordReader interface {
-	Get(ctx context.Context, object, id string) (map[string]any, error)
+	Read(ctx context.Context, object, id string) (map[string]any, canonical.VendorRead, error)
 }
 
 // FakeOrg is an in-memory Salesforce org: records by object and id, with
@@ -78,6 +84,25 @@ func (o *FakeOrg) Get(_ context.Context, object, id string) (map[string]any, err
 		cp[k] = v
 	}
 	return cp, nil
+}
+
+// Read is Get with the fetch on record: the REST call it stands in for and
+// what Salesforce would have answered, the record or its error body.
+func (o *FakeOrg) Read(ctx context.Context, object, id string) (map[string]any, canonical.VendorRead, error) {
+	read := canonical.VendorRead{Method: "GET", Path: "/sobjects/" + object + "/" + id}
+	rec, err := o.Get(ctx, object, id)
+	var api *APIError
+	switch {
+	case errors.As(err, &api):
+		read.Status = api.Status
+		read.Body, _ = json.Marshal([]map[string]string{{"errorCode": api.ErrorCode, "message": api.Message}})
+	case err != nil:
+		read.Error = err.Error()
+	default:
+		read.Status = 200
+		read.Body, _ = json.Marshal(rec) // the org holds only values JSON can encode
+	}
+	return rec, read, err
 }
 
 // Count returns the number of records of an object type.

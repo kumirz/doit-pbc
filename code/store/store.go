@@ -50,8 +50,8 @@ func Open(path string) (*Store, error) {
 //   - created_at and updated_at: 0, which reads as "unknown".
 //   - format_version: 1, the only format that existed before the column,
 //     so an old row is read as exactly what it is.
-//   - raw: the empty string, which reads as "not kept": rows from
-//     before the column have no original to show.
+//   - raw and reads: the empty string, which reads as "not kept": rows
+//     from before the column have no original to show.
 var addedColumns = []struct{ table, column, def string }{
 	{"canonical_record", "created_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"canonical_record", "updated_at", "INTEGER NOT NULL DEFAULT 0"},
@@ -64,6 +64,7 @@ var addedColumns = []struct{ table, column, def string }{
 	{"canonical_record", "format_version", "INTEGER NOT NULL DEFAULT 1"},
 	{"outbox", "format_version", "INTEGER NOT NULL DEFAULT 1"},
 	{"inbox", "raw", "TEXT NOT NULL DEFAULT ''"},
+	{"inbox", "reads", "TEXT NOT NULL DEFAULT ''"},
 	{"outbox", "raw", "TEXT NOT NULL DEFAULT ''"},
 }
 

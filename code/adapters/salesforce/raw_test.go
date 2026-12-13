@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -115,5 +116,69 @@ func TestWriterReturnsTheRequestWithAFailure(t *testing.T) {
 	}
 	if req, _ := request(t, res); req.Path != "/sobjects/Account/Canonical_Id__c/org_X" {
 		t.Fatalf("request = %+v", req)
+	}
+}
+
+func onlyRead(t *testing.T, c canonical.SourceChange) canonical.VendorRead {
+	t.Helper()
+	if len(c.Reads) != 1 {
+		t.Fatalf("reads = %+v, want one fetch", c.Reads)
+	}
+	return c.Reads[0]
+}
+
+// A GAP event carries no values, so the adapter fetches the record; the
+// change keeps that fetch and the record Salesforce returned.
+func TestGapEventKeepsTheRecordFetch(t *testing.T) {
+	c := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_gap_update.json")
+	r := onlyRead(t, c)
+	var body map[string]any
+	if err := json.Unmarshal(r.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if r.Method != "GET" || r.Path != "/sobjects/Opportunity/"+acmeOpp || r.Status != 200 || body["StageName"] != "Closed Won" {
+		t.Fatalf("read = %+v", r)
+	}
+}
+
+// An UPDATE without AccountId makes the adapter fetch the Opportunity for it.
+func TestUpdateWithoutAccountIdKeepsTheFetch(t *testing.T) {
+	c := translateOne(t, newTranslator(orgWithOpportunity()), "opportunity_closed_won.json")
+	if r := onlyRead(t, c); r.Path != "/sobjects/Opportunity/"+acmeOpp || !strings.Contains(string(r.Body), acmeAccount) {
+		t.Fatalf("read = %+v, want the Opportunity with its AccountId", r)
+	}
+}
+
+func TestEventCarryingEverythingFetchesNothing(t *testing.T) {
+	c := translateOne(t, newTranslator(salesforce.NewFakeOrg()), "account_create.json")
+	if len(c.Reads) != 0 {
+		t.Fatalf("reads = %+v, want none", c.Reads)
+	}
+}
+
+// The fetch that failed is why the event is parked, so the parked change
+// keeps it: Salesforce's status and error body, or only the error when
+// there was no answer.
+func TestFailedFetchStaysOnTheParkedChange(t *testing.T) {
+	org := salesforce.NewFakeOrg() // no such Opportunity: the fetch is a 404
+	src := salesforce.Source{Events: []salesforce.ChangeEvent{load(t, "opportunity_gap_update.json")}, Translator: newTranslator(org)}
+	var got []canonical.SourceChange
+	if err := src.Run(context.Background(), func(c canonical.SourceChange) error { got = append(got, c); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != canonical.KindUntranslatable {
+		t.Fatalf("got %+v, want one parked change", got)
+	}
+	if r := onlyRead(t, got[0]); r.Status != 404 || !strings.Contains(string(r.Body), "NOT_FOUND") {
+		t.Fatalf("read = %+v, want the 404 and its error body", r)
+	}
+
+	org.FailNext(errors.New("connection reset by peer"))
+	got = nil
+	if err := src.Run(context.Background(), func(c canonical.SourceChange) error { got = append(got, c); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if r := onlyRead(t, got[0]); r.Status != 0 || len(r.Body) != 0 || !strings.Contains(r.Error, "connection reset") {
+		t.Fatalf("read = %+v, want only the error", r)
 	}
 }

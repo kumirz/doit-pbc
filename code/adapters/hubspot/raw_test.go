@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +127,68 @@ func TestWriterRefusedBeforeSendingReturnsNoRequest(t *testing.T) {
 	res, err := w.Apply(context.Background(), bad)
 	if err == nil || res.Request != nil {
 		t.Fatalf("result %+v, err %v; want a refusal with no request", res, err)
+	}
+}
+
+// The company a creation webhook makes the adapter fetch is kept on the
+// change: the request and HubSpot's answer.
+func TestCreationKeepsTheCompanyFetch(t *testing.T) {
+	tr, api := translator(t)
+	api.PutCompany("9001", map[string]string{"name": "Acme", "domain": "acme.com", "lifecyclestage": "salesqualifiedlead"})
+	c, err := tr.Translate(context.Background(), load(t, "webhook_company_creation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Reads) != 1 {
+		t.Fatalf("reads = %+v, want the one company fetch", c.Reads)
+	}
+	r := c.Reads[0]
+	if r.Method != http.MethodGet || r.Path != "/crm/v3/objects/companies/9001?properties=name,domain,industry,numberofemployees,lifecyclestage" || r.Status != 200 || r.Error != "" {
+		t.Fatalf("read = %+v", r)
+	}
+	var body struct {
+		ID         string            `json:"id"`
+		Properties map[string]string `json:"properties"`
+	}
+	if err := json.Unmarshal(r.Body, &body); err != nil || body.ID != "9001" || body.Properties["name"] != "Acme" || body.Properties["domain"] != "acme.com" {
+		t.Fatalf("read body = %s (%v), want HubSpot's answer", r.Body, err)
+	}
+}
+
+func TestPropertyChangeFetchesNothing(t *testing.T) {
+	tr, _ := translator(t)
+	c, err := tr.Translate(context.Background(), lifecycleChange("customer"))
+	if err != nil || len(c.Reads) != 0 {
+		t.Fatalf("reads = %+v, err %v; want none", c.Reads, err)
+	}
+}
+
+// A fetch that fails is why the event is parked, so the parked change
+// keeps it: HubSpot's status and error body.
+func TestFailedFetchStaysOnTheParkedChange(t *testing.T) {
+	tr, _ := translator(t) // no company 9001: the fetch is a 404
+	src := hubspot.WebhookSource{Events: []hubspot.WebhookEvent{load(t, "webhook_company_creation.json")}, Translator: tr}
+	var got []canonical.SourceChange
+	if err := src.Run(context.Background(), func(c canonical.SourceChange) error { got = append(got, c); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != canonical.KindUntranslatable || len(got[0].Reads) != 1 {
+		t.Fatalf("got %+v, want one parked change with its fetch", got)
+	}
+	if r := got[0].Reads[0]; r.Status != 404 || !strings.Contains(string(r.Body), "OBJECT_NOT_FOUND") {
+		t.Fatalf("read = %+v, want HubSpot's 404 and its body", r)
+	}
+}
+
+// With no answer at all there is no status or body, only what went wrong.
+func TestUnansweredFetchKeepsItsError(t *testing.T) {
+	tr, api := translator(t)
+	api.Close()
+	c, err := tr.Translate(context.Background(), load(t, "webhook_company_creation.json"))
+	if err == nil || len(c.Reads) != 1 {
+		t.Fatalf("reads = %+v, err %v; want the failed fetch", c.Reads, err)
+	}
+	if r := c.Reads[0]; r.Status != 0 || len(r.Body) != 0 || r.Error == "" {
+		t.Fatalf("read = %+v, want only an error", r)
 	}
 }

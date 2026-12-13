@@ -78,6 +78,44 @@ func TestInboxRawIsEmptyWhenNoneWasGiven(t *testing.T) {
 	}
 }
 
+func inboxReads(t *testing.T, s *Store, eventID string) string {
+	t.Helper()
+	reads, err := s.InboxReads(context.Background(), "sys-a", eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reads
+}
+
+// The fetches the adapter made while translating are kept beside the
+// event, with the vendor's answers; a change that needed none has none.
+func TestInboxKeepsTheReadsTheTranslationUsed(t *testing.T) {
+	s := openStore(t)
+	fetched := rawChange("1001", `{"eventId":1001}`)
+	fetched.Reads = []canonical.VendorRead{{Method: "GET", Path: "/companies/9001", Status: 200,
+		Body: json.RawMessage(`{"id": "9001", "properties": {"name": "Acme"}}`)}}
+	if err := s.Tx(context.Background(), func(tx *Tx) error {
+		if _, _, err := tx.InsertInbox(fetched, ft0); err != nil {
+			return err
+		}
+		_, _, err := tx.InsertInbox(rawChange("1002", `{"eventId":1002}`), ft0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got []canonical.VendorRead
+	if err := json.Unmarshal([]byte(inboxReads(t, s, "1001")), &got); err != nil {
+		t.Fatal(err)
+	}
+	// JSON encoding drops the body's insignificant whitespace; the content is the same.
+	if len(got) != 1 || got[0].Path != "/companies/9001" || got[0].Status != 200 || string(got[0].Body) != `{"id":"9001","properties":{"name":"Acme"}}` {
+		t.Fatalf("reads = %+v, want the one fetch as made", got)
+	}
+	if r := inboxReads(t, s, "1002"); r != "" {
+		t.Fatalf("a change with no fetch has reads %q, want empty", r)
+	}
+}
+
 // Each attempt replaces the request: the row shows what was last sent.
 // Events have no request, and recording one against an event does nothing.
 func TestRecordRequestKeepsTheLastRequestSent(t *testing.T) {
@@ -132,7 +170,7 @@ func TestRecordRequestKeepsTheLastRequestSent(t *testing.T) {
 	}
 }
 
-func TestOpenAddsRawToAnOldDatabase(t *testing.T) {
+func TestOpenAddsRawAndReadsToAnOldDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -163,6 +201,9 @@ func TestOpenAddsRawToAnOldDatabase(t *testing.T) {
 	defer s.Close()
 	if got := inboxRaw(t, s, "old"); got != "" {
 		t.Fatalf("old inbox row raw = %q, want empty", got)
+	}
+	if got := inboxReads(t, s, "old"); got != "" {
+		t.Fatalf("old inbox row reads = %q, want empty", got)
 	}
 	ws, err := s.Writes(context.Background())
 	if err != nil || len(ws) != 1 || ws[0].Raw != "" {

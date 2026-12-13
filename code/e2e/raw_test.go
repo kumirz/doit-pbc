@@ -23,7 +23,8 @@ func fixtureBytes(t *testing.T, name string) string {
 }
 
 // Through the whole app: each inbox row keeps the vendor event it came
-// from, and the delivered write keeps the request HubSpot was sent.
+// from and any fetch its translation needed, and the delivered write keeps
+// the request HubSpot was sent.
 func TestE2EInboxAndOutboxKeepWhatCrossedTheBoundary(t *testing.T) {
 	h := newHarness(t, time.Second)
 	account := sfEvent(t, "account_create.json")
@@ -38,6 +39,18 @@ func TestE2EInboxAndOutboxKeepWhatCrossedTheBoundary(t *testing.T) {
 	}
 	if got, err := h.a.Store.InboxRaw(h.ctx, "hubspot", "1001"); err != nil || got != fixtureBytes(t, "hubspot/webhook_company_creation.json") {
 		t.Fatalf("HubSpot inbox raw = %s, %v; want the webhook as delivered", got, err)
+	}
+	if got, err := h.a.Store.InboxReads(h.ctx, "salesforce", sfID); err != nil || got != "" {
+		t.Fatalf("Salesforce inbox reads = %s, %v; the CDC event carried everything, so want none", got, err)
+	}
+	reads, err := h.a.Store.InboxReads(h.ctx, "hubspot", "1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fetched []canonical.VendorRead
+	if err := json.Unmarshal([]byte(reads), &fetched); err != nil || len(fetched) != 1 ||
+		!strings.HasPrefix(fetched[0].Path, "/crm/v3/objects/companies/9001?") || !strings.Contains(string(fetched[0].Body), `"domain":"acme.com"`) {
+		t.Fatalf("HubSpot inbox reads = %s (%v), want the company fetch the creation webhook needed", reads, err)
 	}
 
 	var delivered []store.OutboxWrite

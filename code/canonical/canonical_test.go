@@ -1,6 +1,7 @@
 package canonical_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -74,5 +75,21 @@ func TestSourceChangeValidate(t *testing.T) {
 	noPatch.Organization = nil
 	if noPatch.Validate() == nil {
 		t.Fatal("ORGANIZATION_OBSERVED without an Organization patch should be an error")
+	}
+}
+
+// A response body is kept as JSON whatever the vendor sent: JSON as is,
+// anything else as a JSON string holding the text, nothing as nothing.
+func TestResponseBody(t *testing.T) {
+	if got := canonical.ResponseBody([]byte(`{"id":"9001"}`)); string(got) != `{"id":"9001"}` {
+		t.Errorf("JSON body = %s, want it as is", got)
+	}
+	page := "<html>Bad Gateway</html>"
+	var text string
+	if err := json.Unmarshal(canonical.ResponseBody([]byte(page)), &text); err != nil || text != page {
+		t.Errorf("HTML body decodes to %q (%v), want the page text", text, err)
+	}
+	if got := canonical.ResponseBody(nil); got != nil {
+		t.Errorf("empty body = %s, want nil", got)
 	}
 }
