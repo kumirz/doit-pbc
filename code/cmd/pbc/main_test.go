@@ -47,20 +47,56 @@ func TestUnknownCommandIsUsageError(t *testing.T) {
 }
 
 func TestParkedListsWhatNeedsAPerson(t *testing.T) {
-	db := filepath.Join(t.TempDir(), "pbc.db")
 	var out bytes.Buffer
+	if code := run([]string{"parked", "--db", filepath.Join(t.TempDir(), "empty.db")}, nil, &out); code != 0 || strings.TrimSpace(out.String()) != "nothing parked" {
+		t.Fatalf("on an empty database, parked exited %d with:\n%s", code, out.String())
+	}
+
+	db := filepath.Join(t.TempDir(), "pbc.db")
+	out.Reset()
 	if code := run([]string{"demo", "--db", db}, nil, &out); code != 0 {
 		t.Fatalf("demo exited %d", code)
 	}
+	// Step 12 leaves one thing for a person: the duplicate Account, parked,
+	// and the open conflict that says what to decide.
 	out.Reset()
-	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 || !strings.Contains(out.String(), "nothing parked") {
-		t.Fatalf("after a clean demo, parked exited %d with:\n%s", code, out.String())
+	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 {
+		t.Fatalf("parked exited %d:\n%s", code, out.String())
 	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("after the demo, parked should list the duplicate and its conflict, got:\n%s", out.String())
+	}
+	if !strings.Contains(lines[0], "inbox") || !strings.Contains(lines[0], "PARKED_AMBIGUOUS_MATCH") || !strings.Contains(lines[0], "salesforce|Account|001Hs000034HoldAAA") {
+		t.Errorf("first line should be the parked duplicate: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], "conflict cfl_") || !strings.Contains(lines[1], "OPEN") ||
+		!strings.Contains(lines[1], "salesforce|Account|001Hs000034HoldAAA") || !strings.Contains(lines[1], "domain acme.com matches org_") {
+		t.Errorf("second line should be the open conflict: %s", lines[1])
+	}
+
 	if err := parkUnknownDeal(db); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
 	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 || !strings.Contains(out.String(), "PARKED_MISSING_PARENT") || !strings.Contains(out.String(), "not known yet") {
 		t.Fatalf("parked exited %d, want the missing-parent deal with its reason:\n%s", code, out.String())
+	}
+}
+
+// A conflict is listed even when nothing else is parked: "nothing parked"
+// would hide a decision still waiting for a person.
+func TestParkedListsAConflictOnItsOwn(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "pbc.db")
+	if err := openConflictAlone(db); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{"parked", "--db", db}, nil, &out); code != 0 {
+		t.Fatalf("parked exited %d:\n%s", code, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "nothing parked") || !strings.Contains(got, "hubspot|company|77: domain initech.com matches org_A, org_B") {
+		t.Fatalf("parked should list the lone conflict, got:\n%s", got)
 	}
 }

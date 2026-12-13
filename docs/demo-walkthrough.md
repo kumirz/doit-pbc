@@ -2,9 +2,10 @@
 ![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](images/pbc-architecture.png)
 
 ## How to run the demo
-Run `go run ./cmd/pbc demo --step --verbose` from `code/`, or using docker `docker compose run --rm pbc --step --verbose demo` to replay two scenarios across fake Salesforce and HubSpot in 11 steps: 
-- **Acme's** journey to becoming a customer (steps 1–7), and
-- **Globex**, created by Marketing before Sales (steps 8–11).
+Run `go run ./cmd/pbc demo --step --verbose` from `code/`, or using docker `docker compose run --rm pbc --step --verbose demo` to replay three scenarios across fake Salesforce and HubSpot in 12 steps: 
+- **Acme's** journey to becoming a customer (steps 1–7),
+- **Globex**, created by Marketing before Sales (steps 8–11), and
+- a **duplicate Account** on acme.com, parked for a person instead of guessed (step 12).
 
 Use `--step` to pause before each step or `--verbose` to see vendor events, adapter processing, and database changes. Each step represents one vendor change going through the same pipeline.
 
@@ -20,6 +21,7 @@ This walkthrough explains how each change is processed, what decisions each stag
 - [Step 6: Rename rejected](#step-6-rename-rejected)
 - [Step 7: Echoes dropped](#step-7-echoes-dropped)
 - [Steps 8 to 11: HubSpot first, then Salesforce owns it](#steps-8-to-11-hubspot-first-then-salesforce-owns-it)
+- [Step 12: Duplicate Account parked](#step-12-duplicate-account-parked)
 - [Inspecting the result](#inspecting-the-result)
 
 ## How to read the diagrams
@@ -65,6 +67,7 @@ the writes only after that commit ([`core/dispatcher.go:50-66`](../code/core/dis
 | 9. HubSpot renames it | ● | ● | ● | ● | **◆** | ○ | ● | · | · | `APPLIED` (provisional) |
 | 10. Salesforce takes over | ● | ● | ● | ● | **◆** | ○ | ● | ● | ● | `APPLIED` |
 | 11. Rename rejected | ● | ● | ● | ● | **◆** | ○ | ● | ● | ● | `REJECTED_NOT_OWNER` |
+| 12. Duplicate Account parked | ● | ● | ● | **◆** | · | · | ● | · | · | `PARKED_AMBIGUOUS_MATCH` |
 
 ● did work, **◆** the step's deciding moment, ○ passed with nothing to do, · not reached.
 
@@ -99,7 +102,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `CREATE` on Account `001Hs000034AcmeAAA`, replayed from `account_create.json`. | [`cmd/pbc/main.go:664-668`](../code/cmd/pbc/main.go#L664-L668) |
+| Vendor event | CDC `CREATE` on Account `001Hs000034AcmeAAA`, replayed from `account_create.json`. | [`cmd/pbc/main.go:677-681`](../code/cmd/pbc/main.go#L677-L681) |
 | Adapter | Website `https://www.acme.com/en` is normalised to `acme.com`. Industry `Technology` becomes a canonical sector; the raw value is kept in extensions. | [`adapters/salesforce/translate.go:217-220`](../code/adapters/salesforce/translate.go#L217-L220) |
 | Inbox | New row keyed on `(salesforce, 0004c3e1-…:1:001Hs000034AcmeAAA)`: transaction key, sequence number and record id. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | No cross-reference and no organization with domain acme.com, so `CREATED`: a new `org_…` id, its xref, its domain key and `pbc.OrganizationIdentified`. | [`core/identity.go:36-38`](../code/core/identity.go#L36-L38), [`core/identity.go:65-78`](../code/core/identity.go#L65-L78) |
@@ -144,7 +147,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | `company.creation` webhook `1001` for company 9001. A creation webhook carries no properties. | [`cmd/pbc/main.go:669-676`](../code/cmd/pbc/main.go#L669-L676), [`adapters/hubspot/translate.go:136-143`](../code/adapters/hubspot/translate.go#L136-L143) |
+| Vendor event | `company.creation` webhook `1001` for company 9001. A creation webhook carries no properties. | [`cmd/pbc/main.go:682-689`](../code/cmd/pbc/main.go#L682-L689), [`adapters/hubspot/translate.go:136-143`](../code/adapters/hubspot/translate.go#L136-L143) |
 | Adapter | Re-reads `GET /crm/v3/objects/companies/9001`: name Acme, domain acme.com, lifecyclestage salesqualifiedlead, which maps to the marketing stage `SALES_QUALIFIED`. | [`adapters/hubspot/translate.go:116-154`](../code/adapters/hubspot/translate.go#L116-L154) |
 | Inbox | New row keyed on `(hubspot, 1001)`. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | Company 9001 has no xref. Domain acme.com matches one organization with no HubSpot record yet, so `LINKED` and a second `pbc.OrganizationIdentified`. | [`core/identity.go:39-41`](../code/core/identity.go#L39-L41) |
@@ -186,7 +189,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `CREATE` on Opportunity `006Hs00000AcmeQ1AAC` at Prospecting, with its AccountId. | [`cmd/pbc/main.go:678-685`](../code/cmd/pbc/main.go#L678-L685) |
+| Vendor event | CDC `CREATE` on Opportunity `006Hs00000AcmeQ1AAC` at Prospecting, with its AccountId. | [`cmd/pbc/main.go:691-698`](../code/cmd/pbc/main.go#L691-L698) |
 | Adapter | StageName Prospecting maps to `DISCOVERY`; AccountId becomes a reference to the Account. | [`adapters/salesforce/translate.go:15-16`](../code/adapters/salesforce/translate.go#L15-L16), [`adapters/salesforce/translate.go:282-285`](../code/adapters/salesforce/translate.go#L282-L285) |
 | Inbox | New row for the Opportunity's event. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | The Account resolves to the organization by xref. The Opportunity is new, so a `deal_…` id is minted with its own xref. | [`core/deal.go:19-46`](../code/core/deal.go#L19-L46) |
@@ -235,14 +238,14 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | CDC `UPDATE` carrying only what changed: StageName Closed Won, IsWon, IsClosed, Probability, CloseDate. No AccountId. The demo has the fake HubSpot answer the next request with 429, Retry-After: 1. | [`cmd/pbc/main.go:687-697`](../code/cmd/pbc/main.go#L687-L697) |
+| Vendor event | CDC `UPDATE` carrying only what changed: StageName Closed Won, IsWon, IsClosed, Probability, CloseDate. No AccountId. The demo has the fake HubSpot answer the next request with 429, Retry-After: 1. | [`cmd/pbc/main.go:700-710`](../code/cmd/pbc/main.go#L700-L710) |
 | Adapter | AccountId is missing, so the adapter re-reads the Opportunity from Salesforce for context. | [`adapters/salesforce/translate.go:270-281`](../code/adapters/salesforce/translate.go#L270-L281) |
 | Inbox | New row for the closed-won event. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | The deal is known by xref; its organization comes from AccountId. | [`core/deal.go:14-23`](../code/core/deal.go#L14-L23) |
 | Ownership | Three fields `APPLIED`: stage `CLOSED`, outcome `WON`, closedOn 2026-12-09. The outcome moved from `OPEN` to `WON`, so `pbc.DealWon` is published with amount GBP 48,000.00. | [`core/deal.go:125-148`](../code/core/deal.go#L125-L148) |
 | Lifecycle | A won deal justifies `CUSTOMER`: `ACTIVE_DEAL` → `CUSTOMER`, reason `DEAL_WON`. Its event shares the DealWon `trace_id`. | [`core/deal.go:77-97`](../code/core/deal.go#L77-L97), [`core/processor.go:48`](../code/core/processor.go#L48) |
 | Commit | `lifecycleStage=CUSTOMER` queued; both events committed before any HubSpot call. | [`core/processor.go:41-53`](../code/core/processor.go#L41-L53) |
-| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:115-116`](../code/adapters/hubspot/writer.go#L115-L116), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:90-97`](../code/core/dispatcher.go#L90-L97), [`cmd/pbc/main.go:699-703`](../code/cmd/pbc/main.go#L699-L703) |
+| **Dispatcher** | Attempt 1 gets 429. Retry-After (1 s) beats the demo's 200 ms backoff, so `RETRY_SCHEDULED` in 1 s. The demo sleeps 1.1 s, and attempt 2 is `DELIVERED`. | [`adapters/hubspot/writer.go:115-116`](../code/adapters/hubspot/writer.go#L115-L116), [`core/backoff.go:36-38`](../code/core/backoff.go#L36-L38), [`core/dispatcher.go:90-97`](../code/core/dispatcher.go#L90-L97), [`cmd/pbc/main.go:712-716`](../code/cmd/pbc/main.go#L712-L716) |
 | HubSpot | lifecyclestage becomes `customer`. | |
 
 
@@ -274,7 +277,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | The same closed-won event, as Salesforce may redeliver it. | [`cmd/pbc/main.go:705-709`](../code/cmd/pbc/main.go#L705-L709) |
+| Vendor event | The same closed-won event, as Salesforce may redeliver it. | [`cmd/pbc/main.go:718-722`](../code/cmd/pbc/main.go#L718-L722) |
 | Adapter | Translated again, re-read included, to the same source event id `0007a1b2-…:1:006Hs00000AcmeQ1AAC`. | [`adapters/salesforce/translate.go:123-132`](../code/adapters/salesforce/translate.go#L123-L132) |
 | **Inbox** | `INSERT … ON CONFLICT (source, source_event_id) DO NOTHING` inserts nothing, so the change is a `DUPLICATE` and processing stops. | [`store/inbox.go:37`](../code/store/inbox.go#L37), [`core/processor.go:93-98`](../code/core/processor.go#L93-L98) |
 | Identity, Ownership, Lifecycle | Not reached. | |
@@ -313,7 +316,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | The demo sets the name to ACME!! in the fake HubSpot, then replays `company.propertyChange` webhook 1003 with `changeSource CRM_UI`. | [`cmd/pbc/main.go:711-721`](../code/cmd/pbc/main.go#L711-L721) |
+| Vendor event | The demo sets the name to ACME!! in the fake HubSpot, then replays `company.propertyChange` webhook 1003 with `changeSource CRM_UI`. | [`cmd/pbc/main.go:724-734`](../code/cmd/pbc/main.go#L724-L734) |
 | Adapter | sourceId `userId:7812345` is not the PBC's app (`integration:4242`), so the origin is `OTHER`: a person made this edit. | [`adapters/hubspot/translate.go:128-130`](../code/adapters/hubspot/translate.go#L128-L130) |
 | Inbox | New row keyed on `(hubspot, 1003)`. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | Company 9001 is already linked to the organization. | [`core/identity.go:18-20`](../code/core/identity.go#L18-L20) |
@@ -357,7 +360,7 @@ sequenceDiagram
 
 | Stage | What happened | Code |
 | --- | --- | --- |
-| Vendor event | Five webhooks, one per property the PBC changed: canonical_id and name in step 2, the stage in steps 3 and 4, the name in step 6. | [`cmd/pbc/main.go:723-730`](../code/cmd/pbc/main.go#L723-L730), [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
+| Vendor event | Five webhooks, one per property the PBC changed: canonical_id and name in step 2, the stage in steps 3 and 4, the name in step 6. | [`cmd/pbc/main.go:736-743`](../code/cmd/pbc/main.go#L736-L743), [`adapters/hubspot/fakeapi.go:181-185`](../code/adapters/hubspot/fakeapi.go#L181-L185) |
 | Adapter | Each carries sourceId `integration:4242`, so the origin is `PBC`. | [`adapters/hubspot/translate.go:128-130`](../code/adapters/hubspot/translate.go#L128-L130) |
 | Inbox | Five new rows. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
 | Identity | Company 9001 is linked by xref. | [`core/identity.go:18-20`](../code/core/identity.go#L18-L20) |
@@ -379,11 +382,60 @@ The story runs on a second company, Globex (globex.com, HubSpot company 9002, Sa
 
 | Step | What happened | Code |
 | --- | --- | --- |
-| 8. HubSpot creates Globex | The creation webhook carries ids only; the adapter re-reads the company (name Globex, domain globex.com, stage lead). No organization has the domain, so a new one is `CREATED`. Salesforce owns name and domain but has no record of this organization, so both are `APPLIED` with the reason `provisional: owner has no record`. The stage counts as a marketing signal: PROSPECT, written to HubSpot. Nothing is queued for Salesforce: a write needs a Salesforce record to land on. | [`cmd/pbc/main.go:759-767`](../code/cmd/pbc/main.go#L759-L767), [`core/identity.go:38`](../code/core/identity.go#L38), [`core/ownership.go:134-143`](../code/core/ownership.go#L134-L143), [`core/processor.go:161-165`](../code/core/processor.go#L161-L165) |
-| 9. HubSpot renames it | A marketer renames it Globex Industries. Salesforce still has no record, so the rename is accepted, provisional again. Name is written only to HubSpot, which is where the change came from, so nothing is queued. | [`cmd/pbc/main.go:769-773`](../code/cmd/pbc/main.go#L769-L773), [`core/ownership.go:134-143`](../code/core/ownership.go#L134-L143) |
-| 10. Salesforce takes over | Sales creates the Account Globex Corporation with website globex.com. It is `LINKED` on the domain to the organization from step 8, not a second one. Salesforce is the owner and the name it replaces came from HubSpot, so its value is applied even if the provisional one were newer. The name is written to HubSpot, together with the canonical id. | [`cmd/pbc/main.go:775-783`](../code/cmd/pbc/main.go#L775-L783), [`core/identity.go:41`](../code/core/identity.go#L41), [`core/ownership.go:119-122`](../code/core/ownership.go#L119-L122) |
-| 11. Rename rejected | The marketer renames it Globex!!. Salesforce now has a record, so the edit is `REJECTED_NOT_OWNER` and Salesforce's name is restored in HubSpot, exactly as step 6 did for Acme. | [`cmd/pbc/main.go:785-787`](../code/cmd/pbc/main.go#L785-L787), [`core/ownership.go:136-141`](../code/core/ownership.go#L136-L141) |
+| 8. HubSpot creates Globex | The creation webhook carries ids only; the adapter re-reads the company (name Globex, domain globex.com, stage lead). No organization has the domain, so a new one is `CREATED`. Salesforce owns name and domain but has no record of this organization, so both are `APPLIED` with the reason `provisional: owner has no record`. The stage counts as a marketing signal: PROSPECT, written to HubSpot. Nothing is queued for Salesforce: a write needs a Salesforce record to land on. | [`cmd/pbc/main.go:780-788`](../code/cmd/pbc/main.go#L780-L788), [`core/identity.go:38`](../code/core/identity.go#L38), [`core/ownership.go:134-143`](../code/core/ownership.go#L134-L143), [`core/processor.go:161-165`](../code/core/processor.go#L161-L165) |
+| 9. HubSpot renames it | A marketer renames it Globex Industries. Salesforce still has no record, so the rename is accepted, provisional again. Name is written only to HubSpot, which is where the change came from, so nothing is queued. | [`cmd/pbc/main.go:790-794`](../code/cmd/pbc/main.go#L790-L794), [`core/ownership.go:134-143`](../code/core/ownership.go#L134-L143) |
+| 10. Salesforce takes over | Sales creates the Account Globex Corporation with website globex.com. It is `LINKED` on the domain to the organization from step 8, not a second one. Salesforce is the owner and the name it replaces came from HubSpot, so its value is applied even if the provisional one were newer. The name is written to HubSpot, together with the canonical id. | [`cmd/pbc/main.go:796-804`](../code/cmd/pbc/main.go#L796-L804), [`core/identity.go:41`](../code/core/identity.go#L41), [`core/ownership.go:119-122`](../code/core/ownership.go#L119-L122) |
+| 11. Rename rejected | The marketer renames it Globex!!. Salesforce now has a record, so the edit is `REJECTED_NOT_OWNER` and Salesforce's name is restored in HubSpot, exactly as step 6 did for Acme. | [`cmd/pbc/main.go:806-808`](../code/cmd/pbc/main.go#L806-L808), [`core/ownership.go:136-141`](../code/core/ownership.go#L136-L141) |
 
+
+## Step 12: Duplicate Account parked
+
+**A second Account on acme.com is parked for a person: nothing is merged and nothing is created.**
+Sales creates "Acme Holdings" with the website acme.com. The domain finds Acme's organization, but
+that organization already has a Salesforce Account, so the domain cannot say whether this is the
+same company entered twice, a subsidiary, or another company on a shared domain. The PBC does not
+guess. It leaves Acme's organization as it was, opens an identity conflict, announces it, and stops.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant SF as Salesforce
+  participant AD as Adapters
+  participant CO as Core
+  participant DB as SQLite
+  participant DI as Dispatcher
+  participant HS as HubSpot
+  SF->>AD: CDC CREATE Account 001Hs000034HoldAAA, Website https://acme.com
+  AD->>AD: translate, website normalizes to acme.com
+  AD->>CO: SourceChange
+  rect rgba(143, 211, 255, 0.25)
+    CO->>DB: inbox insert
+    CO->>DB: xref lookup: not linked
+    CO->>DB: domain key acme.com: Acme's organization
+    CO->>DB: does it have a Salesforce record already? yes
+    Note over CO: PARKED_AMBIGUOUS_MATCH, stop here
+    CO->>DB: identity_conflicts row (OPEN), pbc.IdentityConflictDetected, audit row on Acme
+  end
+```
+
+| Stage | What happened | Code |
+| --- | --- | --- |
+| Vendor event | Sales creates the Account Acme Holdings, website `https://acme.com`. | [`cmd/pbc/main.go:749-755`](../code/cmd/pbc/main.go#L749-L755) |
+| Adapter | A CREATE carries every field. The website normalizes to `acme.com`, the same key Acme's organization holds. | [`adapters/salesforce/translate.go:217-224`](../code/adapters/salesforce/translate.go#L217-L224) |
+| Inbox | A new source event id, so the change is recorded. | [`store/inbox.go:25-37`](../code/store/inbox.go#L25-L37) |
+| **Identity** | Not linked yet, so the domain key is looked up: one candidate, Acme's organization. It already links Salesforce Account `001Hs000034AcmeAAA`, so this would be a second Salesforce record on one organization, and the PBC will not choose. | [`core/identity.go:22-42`](../code/core/identity.go#L22-L42) |
+| Ownership, Lifecycle | Not reached: Acme's record is unchanged. | [`core/ownership.go:23-26`](../code/core/ownership.go#L23-L26) |
+| Commit | An `OPEN` row in `identity_conflicts` naming the key, the new Account and the candidate; a `pbc.IdentityConflictDetected` event; an audit entry on Acme with the reason. The inbox row is `PARKED_AMBIGUOUS_MATCH`. | [`core/identity.go:43-62`](../code/core/identity.go#L43-L62), [`store/identity.go:85-92`](../code/store/identity.go#L85-L92) |
+| Dispatcher, HubSpot | Nothing queued; untouched. | |
+
+`pbc parked` lists both: the parked change, then the open conflict, which says what a person has to
+decide ([`cmd/pbc/main.go:166-169`](../code/cmd/pbc/main.go#L166-L169),
+[`store/parked.go:66`](../code/store/parked.go#L66)). Nothing resolves a conflict yet. Replay is cut
+from this slice, so once a person has decided, the change stays parked until Salesforce sends another
+event for that Account.
+
+The same conflict opens when a domain matches two or more organizations. That can happen when a
+domain change gives an organization a domain another one already holds.
 
 ## Inspecting the result
 
@@ -392,14 +444,14 @@ The demo writes `pbc.db` in the current folder and rebuilds it on every run. Wit
 ```sh
 go run ./cmd/pbc history acme.com   # every decision about the organization, with its reason
 go run ./cmd/pbc history globex.com # the provisional values, the link, and the rejected rename
-go run ./cmd/pbc events             # the published feed: 9 envelopes, one JSON object per line
-go run ./cmd/pbc parked             # what needs a person: "nothing parked" after the demo
+go run ./cmd/pbc events             # the published feed: 10 envelopes, one JSON object per line
+go run ./cmd/pbc parked             # what needs a person: step 12's duplicate and its open conflict
 ```
 
 In `pbc events`, `pbc.DealWon` and the `pbc.CustomerLifecycleChanged` right after it share one
-`trace_id`: one Salesforce event caused both. The last three envelopes are Globex's: identified from
-HubSpot in step 8, its stage set to PROSPECT, and identified again in step 10 when the Salesforce
-Account links.
+`trace_id`: one Salesforce event caused both. Globex's three come next: identified from HubSpot in
+step 8, its stage set to PROSPECT, and identified again in step 10 when the Salesforce Account links.
+The last is step 12's `pbc.IdentityConflictDetected`, naming the conflict and Acme's organization.
 
 To look at the tables directly:
 
@@ -407,12 +459,13 @@ To look at the tables directly:
 sqlite3 pbc.db "select id, source, source_event_id, status from inbox"
 sqlite3 pbc.db "select id, kind, target, status, attempts from outbox"
 sqlite3 pbc.db "select * from identity_xref"
+sqlite3 pbc.db "select id, key_value, subject, candidates, status from identity_conflicts"
 ```
 
-The cases the demo does not show (an ambiguous domain, a dead letter after 8 attempts, a stale
-change, a timeout after HubSpot applied the write) are tests, also run from `code/`:
+The cases the demo does not show (a dead letter after 8 attempts, a stale change, a timeout after
+HubSpot applied the write) are tests, also run from `code/`:
 
 ```sh
 go test ./e2e -v
-go test ./core -v -run 'TestAmbiguousDomainParks|TestDeadLetterAfterMaxAttempts|TestStaleChangeSkipped|TestMarketingCannotSetCustomer|TestDealOutcomeEvents'
+go test ./core -v -run 'TestDeadLetterAfterMaxAttempts|TestStaleChangeSkipped|TestMarketingCannotSetCustomer|TestDealOutcomeEvents'
 ```

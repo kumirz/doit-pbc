@@ -29,10 +29,10 @@ func TestDemoStepWaitsForEnterBeforeEachStep(t *testing.T) {
 	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--step"}, kb, &out); code != 0 {
 		t.Fatalf("demo --step exited %d:\n%s", code, out.String())
 	}
-	if len(kb.seen) != 12 {
-		t.Fatalf("waited %d times, want 12: before each of the 11 steps and before the history", len(kb.seen))
+	if len(kb.seen) != 13 {
+		t.Fatalf("waited %d times, want 13: before each of the 12 steps and before the history", len(kb.seen))
 	}
-	for i, screen := range kb.seen[:11] {
+	for i, screen := range kb.seen[:12] {
 		step := i + 1
 		if strings.Contains(screen, fmt.Sprintf("\n%d. ", step)) {
 			t.Errorf("step %d was printed before Enter was pressed", step)
@@ -46,8 +46,8 @@ func TestDemoStepWaitsForEnterBeforeEachStep(t *testing.T) {
 			t.Errorf("the prompt before step %d should name it and say briefly what it does, got %q", step, prompt)
 		}
 	}
-	if last := kb.seen[11]; !strings.Contains(last, "\n11. ") || strings.Contains(last, "History of") {
-		t.Errorf("the last wait should come after step 11 and before the history")
+	if last := kb.seen[12]; !strings.Contains(last, "\n12. ") || strings.Contains(last, "History of") {
+		t.Errorf("the last wait should come after step 12 and before the history")
 	} else if prompt := strings.TrimSpace(last[strings.LastIndex(last, "\n"):]); !strings.HasPrefix(prompt, "Press Enter for the history: ") {
 		t.Errorf("the prompt before the history should say what it shows, got %q", prompt)
 	}
@@ -61,7 +61,7 @@ func TestDemoStepCarriesOnWhenInputEnds(t *testing.T) {
 	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db"), "--step"}, strings.NewReader("\n"), &out); code != 0 {
 		t.Fatalf("demo --step with one Enter then EOF exited %d:\n%s", code, out.String())
 	}
-	for _, want := range []string{"\n11. ", "History of acme.com"} {
+	for _, want := range []string{"\n12. ", "History of acme.com"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("after input ended the demo stopped early: no %q", want)
 		}
@@ -88,7 +88,7 @@ func TestDemoWithoutStepNeverWaits(t *testing.T) {
 // steps splits demo output into the text of each numbered step.
 func steps(out string) map[int]string {
 	m := map[int]string{}
-	for i := 1; i <= 11; i++ {
+	for i := 1; i <= 12; i++ {
 		start := strings.Index(out, fmt.Sprintf(" %d. ", i))
 		if start < 0 {
 			continue
@@ -382,5 +382,28 @@ func TestDemoShowsAHubSpotFirstOrganizationSalesforceLaterOwns(t *testing.T) {
 		if !strings.Contains(h, w) {
 			t.Errorf("globex.com's history lacks %q:\n%s", w, h)
 		}
+	}
+}
+
+// Step 12: Sales creates a second Account on acme.com. The PBC parks it
+// for a person instead of guessing, and Acme's history says why.
+func TestDemoShowsADuplicateAccountParkedForAPerson(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"demo", "--db", filepath.Join(t.TempDir(), "pbc.db")}, nil, &out); code != 0 {
+		t.Fatalf("demo exited %d:\n%s", code, out.String())
+	}
+	flat := " " + strings.Join(strings.Fields(out.String()), " ")
+	step := steps(flat)[12]
+	for _, w := range []string{"Acme Holdings", "salesforce Account 001Hs000034HoldAAA → PARKED_AMBIGUOUS_MATCH", "pbc parked"} {
+		if !strings.Contains(step, w) {
+			t.Errorf("step 12 lacks %q:\n%s", w, step)
+		}
+	}
+	i, j := strings.Index(flat, "History of acme.com"), strings.Index(flat, "History of globex.com")
+	if i < 0 || j < i {
+		t.Fatal("the demo should end with the history of acme.com, then globex.com")
+	}
+	if h := flat[i:j]; !strings.Contains(h, "PARKED_AMBIGUOUS_MATCH domain acme.com matches") || !strings.Contains(h, "needs a human") {
+		t.Errorf("acme.com's history should show the parked duplicate:\n%s", h)
 	}
 }

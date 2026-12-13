@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
+
+	"doit-pbc/canonical"
 )
 
 // ErrXrefTaken: the external record is already linked to another identity.
@@ -42,6 +46,46 @@ func (s *Store) Parked(ctx context.Context) ([]ParkedItem, error) {
 		}
 		p.At = fromMS(at)
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Conflict is an identity match the PBC would not guess: a record arrived
+// whose key (KeyType, KeyValue) matched Candidates ambiguously, so its
+// change was parked until a person says which organization it is.
+type Conflict struct {
+	ID         string
+	KeyType    string
+	KeyValue   string
+	Subject    canonical.ExternalRef
+	Candidates []string
+	OpenedAt   time.Time
+}
+
+// OpenConflicts lists the conflicts still OPEN, oldest first.
+func (s *Store) OpenConflicts(ctx context.Context) ([]Conflict, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, key_type, key_value, subject, candidates, opened_at FROM identity_conflicts
+		WHERE status = 'OPEN' ORDER BY opened_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Conflict
+	for rows.Next() {
+		var c Conflict
+		var subject, candidates string
+		var at int64
+		if err := rows.Scan(&c.ID, &c.KeyType, &c.KeyValue, &subject, &candidates, &at); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(subject), &c.Subject); err != nil {
+			return nil, fmt.Errorf("conflict %s subject: %w", c.ID, err)
+		}
+		if err := json.Unmarshal([]byte(candidates), &c.Candidates); err != nil {
+			return nil, fmt.Errorf("conflict %s candidates: %w", c.ID, err)
+		}
+		c.OpenedAt = fromMS(at)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }

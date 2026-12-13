@@ -41,7 +41,7 @@ docker compose run --rm -T pbc demo --verbose --width 0 | less -S   # go run ./c
 
 ## Walkthrough
 
-[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's eleven steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
+[`docs/demo-walkthrough.md`](docs/demo-walkthrough.md) follows each of the demo's twelve steps underneath. It opens with one diagram of the pipeline every step goes through and a grid of how far each step got. For every step it has:
 
 - a swimlane (sequence) diagram of Salesforce, adapters, core, SQLite, dispatcher and HubSpot, with the core's one transaction shaded;
 - a stage-by-stage table linking to the exact lines of code;

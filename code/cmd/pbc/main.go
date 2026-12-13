@@ -9,7 +9,8 @@
 //	                                          the terminal's width; 0 never wraps)
 //	pbc history <org-id|domain> [--db pbc.db] why a record is the way it is
 //	pbc events  [--db pbc.db]                 the published event feed, one JSON envelope per line
-//	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered writes
+//	pbc parked  [--db pbc.db]                 everything waiting for a person: parked changes, parked and dead-lettered
+//	                                          writes, and open identity conflicts
 package main
 
 import (
@@ -138,7 +139,9 @@ func events(ctx context.Context, db string, out io.Writer) error {
 }
 
 // parked lists what needs a person. Replay is designed (DESIGN §6) but cut
-// from the slice, so this shows where each item stands and why.
+// from the slice, so this shows where each item stands and why. An open
+// identity conflict follows the parked changes: it says what a person has
+// to decide for the change parked as PARKED_AMBIGUOUS_MATCH.
 func parked(ctx context.Context, db string, out io.Writer) error {
 	st, err := store.Open(db)
 	if err != nil {
@@ -149,12 +152,20 @@ func parked(ctx context.Context, db string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if len(items) == 0 {
+	conflicts, err := st.OpenConflicts(ctx)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 && len(conflicts) == 0 {
 		fmt.Fprintln(out, "nothing parked")
 		return nil
 	}
 	for _, it := range items {
 		fmt.Fprintf(out, "%s  %s #%d  %s  %s  %s: %s\n", it.At.UTC().Format(time.RFC3339), it.Kind, it.ID, it.Status, it.System, it.Subject, it.Reason)
+	}
+	for _, c := range conflicts {
+		fmt.Fprintf(out, "%s  conflict %s  OPEN  %s: %s %s matches %s; decide which organization it is, or that it is a new one\n",
+			c.OpenedAt.UTC().Format(time.RFC3339), c.ID, store.SubjectKey(c.Subject), c.KeyType, c.KeyValue, strings.Join(c.Candidates, ", "))
 	}
 	return nil
 }
@@ -634,6 +645,8 @@ const (
 
 	globexAccount = "001Hs000034GlobAAA"
 	globexCompany = "9002"
+	// holdingsAccount is a second Account on acme.com (step 12).
+	holdingsAccount = "001Hs000034HoldAAA"
 )
 
 // demo replays the closed-won story. A non-nil pause makes it wait for a
@@ -730,6 +743,14 @@ func demo(ctx context.Context, db string, pause io.Reader, verbose bool, width i
 	}
 
 	if err := globexStory(ctx, n); err != nil {
+		return err
+	}
+
+	n.company = acmeCompany
+	n.say("Sales creates a second Account on acme.com, and the PBC parks it for a person instead of guessing",
+		"Salesforce CDC: Sales creates \"Acme Holdings\" (acme.com). Acme's Organization already has a Salesforce Account, so the domain cannot say which Organization this is. Nothing is merged or created: the change is parked, an identity conflict is opened and announced, and `pbc parked` lists both for a person.")
+	a.SF.Put("Account", holdingsAccount, map[string]any{"Name": "Acme Holdings", "Website": "https://acme.com"})
+	if err := n.sf(ctx, "account_duplicate_create.json"); err != nil {
 		return err
 	}
 

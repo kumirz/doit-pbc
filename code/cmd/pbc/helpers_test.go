@@ -25,3 +25,18 @@ func parkUnknownDeal(db string) error {
 			OrganizationRef: &canonical.ExternalRef{System: "salesforce", ObjectType: "Account", ExternalID: "001UNSEEN"}}})
 	return err
 }
+
+// openConflictAlone records an open identity conflict with no parked change
+// beside it, as when the change has since been handled some other way.
+func openConflictAlone(db string) error {
+	st, err := store.Open(db)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return st.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.OpenConflict("domain", "initech.com",
+			canonical.ExternalRef{System: "hubspot", ObjectType: "company", ExternalID: "77"}, []string{"org_A", "org_B"}, time.Now())
+		return err
+	})
+}
