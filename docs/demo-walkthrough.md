@@ -2,7 +2,7 @@
 ![The PBC between Salesforce and HubSpot: each vendor talks only to its adapter, the core matches identity, applies ownership and derives the lifecycle in one transaction, and consuming teams read an API and event feed. There is no direct vendor-to-vendor sync.](images/pbc-architecture.png)
 
 ## How to run the demo
-Run `go run ./cmd/pbc demo --step --verbose` from `code/`, or using docker `docker compose run --rm pbc --step --verbose demo` to replay three scenarios across fake Salesforce and HubSpot in 12 steps: 
+Run `go run ./cmd/pbc demo --step --verbose` from `code/`, or using docker `docker compose run --rm pbc demo --step --verbose` to replay three scenarios across fake Salesforce and HubSpot in 12 steps: 
 - **Acme's** journey to becoming a customer (steps 1–7),
 - **Globex**, created by Marketing before Sales (steps 8–11), and
 - a **duplicate Account** on acme.com, parked for a person instead of guessed (step 12).
